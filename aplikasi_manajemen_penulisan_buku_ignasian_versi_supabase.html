@@ -1,0 +1,1472 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Manajemen Penulisan Buku Spiritualitas Ignasian</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Lucide Icons -->
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <!-- Supabase JS Client -->
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;500;600;700&family=Merriweather:ital,wght@0,300;0,400;0,700;1,300&display=swap');
+        
+        body {
+            font-family: 'Plus Jakarta Sans', sans-serif;
+            background-color: #f8fafc;
+        }
+        
+        .font-serif-custom {
+            font-family: 'Merriweather', serif;
+        }
+
+        .custom-scrollbar::-webkit-scrollbar {
+            width: 6px;
+            height: 6px;
+        }
+        .custom-scrollbar::-webkit-scrollbar-track {
+            background: #f1f5f9;
+        }
+        .custom-scrollbar::-webkit-scrollbar-thumb {
+            background: #cbd5e1;
+            border-radius: 9999px;
+        }
+        .custom-scrollbar::-webkit-scrollbar-thumb:hover {
+            background: #94a3b8;
+        }
+    </style>
+
+    <!-- Supabase Cloud Sync Module -->
+    <script>
+        // =========================================================================
+        // KONFIGURASI SUPABASE (Ganti dengan Project URL & Anon Key Supabase Anda)
+        // =========================================================================
+        const SUPABASE_URL = "https://qolnjmkjdxuwnfttbhfc.supabase.co";
+        const SUPABASE_ANON_KEY = "sb_publishable_X9DHi5p5n4l8Qpq__wq_ZA_txG-XDQx";
+
+        let supabaseClient = null;
+
+        async function initSupabaseSync() {
+            const statusBadge = document.getElementById('syncStatusBadge');
+            
+            // Cek apakah kredensial Supabase sudah diisi
+            if (!SUPABASE_URL || SUPABASE_URL.includes("MASUKKAN_PROJECT_URL") || !SUPABASE_ANON_KEY || SUPABASE_ANON_KEY.includes("MASUKKAN_ANON_KEY")) {
+                if (statusBadge) {
+                    statusBadge.innerHTML = '<i data-lucide="hard-drive" class="w-3.5 h-3.5 text-amber-400"></i> <span>Mode Lokal (Isi Kunci Supabase)</span>';
+                    if (window.lucide) window.lucide.createIcons();
+                }
+                return;
+            }
+
+            try {
+                supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+
+                // 1. Ambil data awal dari tabel ignasian_book_chapters
+                const { data, error } = await supabaseClient
+                    .from('ignasian_book_chapters')
+                    .select('chapter_id, author_name, chapter_notes');
+
+                if (error) throw error;
+
+                if (data && data.length > 0) {
+                    data.forEach(row => {
+                        window.chapterAuthors[row.chapter_id] = row.author_name || "";
+                        window.chapterNotes[row.chapter_id] = row.chapter_notes || "";
+                    });
+                    localStorage.setItem('ignasian_authors_data', JSON.stringify(window.chapterAuthors));
+                    localStorage.setItem('ignasian_notes_data', JSON.stringify(window.chapterNotes));
+
+                    if (typeof window.syncAuthorInputsUI === 'function') window.syncAuthorInputsUI();
+                    if (typeof window.updateStats === 'function') window.updateStats();
+                }
+
+                if (statusBadge) {
+                    statusBadge.innerHTML = '<i data-lucide="cloud-check" class="w-3.5 h-3.5 text-emerald-400"></i> <span>Terhubung Supabase</span>';
+                    if (window.lucide) window.lucide.createIcons();
+                }
+
+                // 2. Berlangganan (Subscribe) perubahan real-time dari tim penulis lain
+                supabaseClient
+                    .channel('public:ignasian_book_chapters')
+                    .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'ignasian_book_chapters' }, (payload) => {
+                        const updatedRow = payload.new;
+                        if (!updatedRow) return;
+
+                        const id = updatedRow.chapter_id;
+                        const activeEl = document.activeElement;
+                        const activeId = (activeEl && activeEl.id && activeEl.id.startsWith('authorInput_')) 
+                            ? parseInt(activeEl.id.replace('authorInput_', ''), 10) 
+                            : null;
+
+                        // Jangan timpa input jika pengguna sedang mengetik di kolom bab tersebut
+                        if (id !== activeId) {
+                            window.chapterAuthors[id] = updatedRow.author_name || "";
+                        }
+                        window.chapterNotes[id] = updatedRow.chapter_notes || "";
+
+                        localStorage.setItem('ignasian_authors_data', JSON.stringify(window.chapterAuthors));
+                        localStorage.setItem('ignasian_notes_data', JSON.stringify(window.chapterNotes));
+
+                        if (typeof window.syncAuthorInputsUI === 'function') window.syncAuthorInputsUI();
+                        if (typeof window.updateStats === 'function') window.updateStats();
+                    })
+                    .subscribe();
+
+            } catch (err) {
+                console.error("Gagal menghubungkan Supabase:", err);
+                if (statusBadge) {
+                    statusBadge.innerHTML = '<i data-lucide="wifi-off" class="w-3.5 h-3.5 text-rose-400"></i> <span>Gagal Koneksi Cloud</span>';
+                    if (window.lucide) window.lucide.createIcons();
+                }
+            }
+        }
+
+        // Fungsi global untuk menyimpan satu bab spesifik ke Supabase
+        window.saveChapterToCloud = async function(chapterId) {
+            const authorVal = (window.chapterAuthors && window.chapterAuthors[chapterId] !== undefined) 
+                ? window.chapterAuthors[chapterId] 
+                : "";
+            const notesVal = (window.chapterNotes && window.chapterNotes[chapterId] !== undefined) 
+                ? window.chapterNotes[chapterId] 
+                : "";
+
+            // Selalu simpan ke localStorage sebagai cadangan
+            localStorage.setItem('ignasian_authors_data', JSON.stringify(window.chapterAuthors));
+            localStorage.setItem('ignasian_notes_data', JSON.stringify(window.chapterNotes));
+            if (typeof window.updateStats === 'function') window.updateStats();
+
+            if (!supabaseClient) return false;
+
+            try {
+                const { error } = await supabaseClient
+                    .from('ignasian_book_chapters')
+                    .update({
+                        author_name: authorVal,
+                        chapter_notes: notesVal
+                    })
+                    .eq('chapter_id', chapterId);
+
+                if (error) throw error;
+                return true;
+            } catch (err) {
+                console.error(`Gagal menyimpan Bab ${chapterId} ke Supabase:`, err);
+                return false;
+            }
+        };
+
+        window.addEventListener('DOMContentLoaded', initSupabaseSync);
+    </script>
+</head>
+<body class="text-slate-800 antialiased min-h-screen flex flex-col">
+
+    <!-- TOP NAVBAR -->
+    <header class="bg-emerald-950 text-white shadow-lg sticky top-0 z-30 border-b border-emerald-900">
+        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4 flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
+            <div class="flex items-center space-x-3">
+                <div class="bg-amber-500 text-emerald-950 p-2.5 rounded-xl shadow-md shrink-0">
+                    <i data-lucide="book-open-check" class="w-6 h-6"></i>
+                </div>
+                <div>
+                    <div class="flex items-center gap-2 flex-wrap">
+                        <span class="text-[11px] font-bold uppercase tracking-widest text-amber-400">Seri Buku Spiritualitas Ignasian • Yayasan Sesawi</span>
+                        <span id="syncStatusBadge" class="inline-flex items-center gap-1 text-[10px] bg-emerald-900/90 border border-emerald-700 px-2 py-0.5 rounded-full text-emerald-200">
+                            <i data-lucide="loader-2" class="w-3 h-3 animate-spin"></i> <span>Menghubungkan...</span>
+                        </span>
+                    </div>
+                    <h1 class="text-lg sm:text-xl font-bold font-serif-custom text-white leading-tight mt-0.5">
+                        Mempersiapkan Pasangan, Membentuk Keluarga Ignasian
+                    </h1>
+                </div>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-2 w-full md:w-auto justify-end">
+                <button id="btnOverviewTOR" class="px-3.5 py-2 bg-emerald-800 hover:bg-emerald-700 text-white rounded-xl text-xs font-semibold transition flex items-center gap-1.5 border border-emerald-700 shadow-sm">
+                    <i data-lucide="file-text" class="w-4 h-4 text-amber-400"></i>
+                    <span>Panduan TOR Lengkap</span>
+                </button>
+                <button id="btnExportJSON" class="px-3.5 py-2 bg-amber-500 hover:bg-amber-400 text-emerald-950 rounded-xl text-xs font-bold transition flex items-center gap-1.5 shadow-sm">
+                    <i data-lucide="download" class="w-4 h-4"></i>
+                    <span>Ekspor Data</span>
+                </button>
+            </div>
+        </div>
+    </header>
+
+    <!-- MAIN CONTENT -->
+    <main class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 flex-1 w-full space-y-6">
+        
+        <!-- DASHBOARD STATS & FILTER BAR -->
+        <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-4 sm:p-5 space-y-4">
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div class="bg-slate-50 p-3.5 rounded-xl border border-slate-200/80 flex items-center gap-3">
+                    <div class="p-2.5 bg-emerald-100 text-emerald-800 rounded-lg">
+                        <i data-lucide="layers" class="w-5 h-5"></i>
+                    </div>
+                    <div>
+                        <p class="text-xs text-slate-500 font-medium">Struktur Naskah</p>
+                        <p class="text-base font-bold text-slate-900">16 Bab + Epilog</p>
+                    </div>
+                </div>
+                <div class="bg-slate-50 p-3.5 rounded-xl border border-slate-200/80 flex items-center gap-3">
+                    <div class="p-2.5 bg-amber-100 text-amber-800 rounded-lg">
+                        <i data-lucide="users" class="w-5 h-5"></i>
+                    </div>
+                    <div>
+                        <p class="text-xs text-slate-500 font-medium">Alokasi Penulis Bab</p>
+                        <p id="assignedAuthorsCount" class="text-base font-bold text-emerald-800">3 / 17 Ditentukan</p>
+                    </div>
+                </div>
+                <div class="bg-slate-50 p-3.5 rounded-xl border border-slate-200/80 flex items-center gap-3">
+                    <div class="p-2.5 bg-sky-100 text-sky-800 rounded-lg">
+                        <i data-lucide="book" class="w-5 h-5"></i>
+                    </div>
+                    <div>
+                        <p class="text-xs text-slate-500 font-medium">Target & Format Buku</p>
+                        <p class="text-base font-bold text-slate-900">±250 Hlm (A5 • Garamond)</p>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Search & Section Filter -->
+            <div class="flex flex-col sm:flex-row gap-3 pt-2 border-t border-slate-100">
+                <div class="relative flex-1">
+                    <i data-lucide="search" class="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2"></i>
+                    <input type="text" id="searchInput" placeholder="Cari judul bab, topik, atau nama penulis..." 
+                        class="w-full pl-10 pr-4 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-emerald-600 focus:bg-white transition">
+                </div>
+                <select id="filterSection" class="px-4 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-emerald-600">
+                    <option value="ALL">Semua Bagian (Bab 1 – Epilog)</option>
+                    <option value="1">Bagian I — Fondasi & Keputusan (Bab 1–3)</option>
+                    <option value="2">Bagian II — Kehidupan Bersama & Keintiman (Bab 4–7)</option>
+                    <option value="3">Bagian III — Sakramen & Keluarga Besar (Bab 8–9)</option>
+                    <option value="4">Bagian IV — Pengasuhan, Ekonomi & Krisis (Bab 10–12)</option>
+                    <option value="5">Bagian V — Misi & Jalan Hidup Ignasian (Bab 13–Epilog)</option>
+                </select>
+            </div>
+        </div>
+
+        <!-- CHAPTERS GRID -->
+        <div id="chaptersContainer" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+            <!-- Cards rendered dynamically via JS -->
+        </div>
+
+    </main>
+
+    <!-- FOOTER -->
+    <footer class="bg-white border-t border-slate-200 py-4 mt-8">
+        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row justify-between items-center text-xs text-slate-500 gap-2">
+            <p>Disusun berdasarkan TOR Penulisan Buku oleh <strong>Gabriel Abdi Susanto</strong> • Yayasan Sesawi</p>
+            <p>Alur Utama: <em>Pengalaman → Refleksi → Discernment → Tindakan</em></p>
+        </div>
+    </footer>
+
+    <!-- TOAST NOTIFICATION -->
+    <div id="toastNotification" class="fixed bottom-5 right-5 bg-emerald-950 text-white px-4 py-3 rounded-xl shadow-xl border border-emerald-700 flex items-center gap-2.5 z-50 hidden transition-all">
+        <i data-lucide="check-circle" class="w-5 h-5 text-amber-400 shrink-0"></i>
+        <span id="toastMessage" class="text-xs font-semibold">Perubahan berhasil disimpan!</span>
+    </div>
+
+    <!-- MODAL 1: KISI-KISI & DRAF PENULIS PER BAB -->
+    <div id="modalKisiKisi" class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 hidden flex items-center justify-center p-2 sm:p-4">
+        <div class="bg-white rounded-2xl shadow-2xl w-full max-w-4xl max-h-[92vh] flex flex-col overflow-hidden border border-slate-200">
+            <!-- Modal Header -->
+            <div class="bg-emerald-950 text-white p-4 sm:p-5 flex justify-between items-start gap-4 border-b border-emerald-900">
+                <div>
+                    <div class="flex items-center gap-2 mb-1">
+                        <span id="modalChapterBadge" class="px-2.5 py-0.5 bg-amber-500 text-emerald-950 font-bold text-[11px] rounded-md uppercase">BAB 1</span>
+                        <span id="modalChapterTarget" class="text-xs text-emerald-200 font-medium">Target: 10 Halaman (A5)</span>
+                    </div>
+                    <h2 id="modalChapterTitle" class="text-base sm:text-lg font-bold font-serif-custom text-white leading-snug">Judul Bab</h2>
+                </div>
+                <button id="btnCloseKisiKisi" class="text-slate-300 hover:text-white p-1.5 rounded-lg hover:bg-emerald-800 transition shrink-0">
+                    <i data-lucide="x" class="w-6 h-6"></i>
+                </button>
+            </div>
+
+            <!-- Tabs Navigation -->
+            <div class="bg-slate-50 border-b border-slate-200 px-4 flex gap-2">
+                <button id="tabBtnKisiKisi" onclick="switchTab('kisi')" class="py-2.5 px-4 font-semibold text-sm border-b-2 border-emerald-600 text-emerald-800 flex items-center gap-2">
+                    <i data-lucide="compass" class="w-4 h-4"></i>
+                    <span>Kisi-Kisi & Panduan Bab</span>
+                </button>
+                <button id="tabBtnNotes" onclick="switchTab('notes')" class="py-2.5 px-4 font-semibold text-sm border-b-2 border-transparent text-slate-500 hover:text-slate-700 flex items-center gap-2">
+                    <i data-lucide="pen-tool" class="w-4 h-4"></i>
+                    <span>Catatan & Draf Penulis</span>
+                </button>
+            </div>
+
+            <!-- Modal Body (Scrollable) -->
+            <div class="p-5 sm:p-6 overflow-y-auto flex-1 custom-scrollbar text-sm text-slate-700">
+                
+                <!-- TAB 1: KISI-KISI -->
+                <div id="tabContentKisiKisi" class="space-y-6">
+                    <!-- Fokus Bab -->
+                    <div class="bg-emerald-50 border-l-4 border-emerald-700 p-4 rounded-r-xl">
+                        <h4 class="text-xs font-bold uppercase tracking-wider text-emerald-900 mb-1">Fokus Utama Bab</h4>
+                        <p id="modalChapterFocus" class="text-emerald-950 font-medium leading-relaxed"></p>
+                    </div>
+
+                    <!-- A. Pertanyaan Kisi-kisi -->
+                    <div class="space-y-2">
+                        <h4 class="font-bold text-slate-900 flex items-center gap-2 text-sm">
+                            <span class="w-6 h-6 rounded-full bg-amber-100 text-amber-800 flex items-center justify-center text-xs font-bold">A</span>
+                            <span>Pertanyaan Kisi-Kisi untuk Mengembangkan Isi</span>
+                        </h4>
+                        <ul id="modalQuestionsList" class="list-disc list-inside space-y-1.5 pl-2 text-slate-700 bg-slate-50 p-4 rounded-xl border border-slate-200">
+                        </ul>
+                    </div>
+
+                    <!-- B & C. Arahan Kisah & Langkah Praktis -->
+                    <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        <div class="bg-amber-50/60 p-4 rounded-xl border border-amber-200 space-y-1.5">
+                            <h4 class="font-bold text-amber-950 flex items-center gap-2 text-xs uppercase tracking-wider">
+                                <i data-lucide="book-open" class="w-4 h-4 text-amber-700"></i>
+                                <span>B. Arahan Kisah / Kasus Pembuka</span>
+                            </h4>
+                            <p id="modalCaseGuidance" class="text-xs sm:text-sm text-amber-950 leading-relaxed"></p>
+                        </div>
+                        <div class="bg-sky-50/60 p-4 rounded-xl border border-sky-200 space-y-1.5">
+                            <h4 class="font-bold text-sky-950 flex items-center gap-2 text-xs uppercase tracking-wider">
+                                <i data-lucide="footprints" class="w-4 h-4 text-sky-700"></i>
+                                <span>C. Kemungkinan Langkah Praktis</span>
+                            </h4>
+                            <p id="modalPracticalStep" class="text-xs sm:text-sm text-sky-950 leading-relaxed"></p>
+                        </div>
+                    </div>
+
+                    <!-- D. Pertanyaan Refleksi -->
+                    <div class="space-y-2">
+                        <h4 class="font-bold text-slate-900 flex items-center gap-2 text-sm">
+                            <span class="w-6 h-6 rounded-full bg-emerald-100 text-emerald-800 flex items-center justify-center text-xs font-bold">D</span>
+                            <span>Pertanyaan Refleksi untuk Pembaca (Disarankan 5–8 Pertanyaan)</span>
+                        </h4>
+                        <ul id="modalReflectionList" class="list-decimal list-inside space-y-1.5 pl-2 text-slate-700 bg-white p-4 rounded-xl border border-slate-200">
+                        </ul>
+                    </div>
+
+                    <!-- Alur Wajib Penulisan -->
+                    <div class="bg-slate-900 text-white p-4 rounded-xl text-xs space-y-1.5">
+                        <p class="font-bold text-amber-400 uppercase tracking-wider">Alur Narasi Bottom-Up yang Disarankan:</p>
+                        <p class="text-slate-200 leading-relaxed">
+                            1. Pembuka (±500-700 kata) → 2. Kisah/Kasus (±1.000-1.500 kata) → 3. Apa yang Terjadi? → 4. Mengapa Ini Terjadi? → 5. Apa yang Dialami Pasangan? → 6. Di Mana Tuhan Hadir? → 7. Kacamata Ignasian → 8. Discernment → 9. Langkah Konkret → 10. Pertanyaan Refleksi & Penutup Bab.
+                        </p>
+                    </div>
+                </div>
+
+                <!-- TAB 2: CATATAN & DRAF PENULIS -->
+                <div id="tabContentNotes" class="hidden space-y-4">
+                    <div class="bg-amber-50 border border-amber-200 p-3.5 rounded-xl text-xs text-amber-950 flex items-start gap-2.5">
+                        <i data-lucide="info" class="w-4 h-4 text-amber-700 shrink-0 mt-0.5"></i>
+                        <p>Gunakan ruang ini untuk menyusun kerangka kasus nyata, kutipan Alkitab/dokumen Gereja, poin refleksi Ignasian, atau draf awal bab Anda. Klik <strong>Simpan Catatan & Draf</strong> agar tersimpan ke Supabase.</p>
+                    </div>
+
+                    <div>
+                        <label for="chapterNotesArea" class="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-2">
+                            Kerangka & Draf Tulisan Bab
+                        </label>
+                        <textarea id="chapterNotesArea" rows="12" 
+                            placeholder="Tuliskan outline kisah pembuka, poin dinamika pasangan, kacamata Ignasian, atau draf paragraf di sini..."
+                            class="w-full p-4 border border-slate-300 rounded-xl text-sm font-serif-custom leading-relaxed focus:outline-none focus:ring-2 focus:ring-emerald-600 bg-white"></textarea>
+                    </div>
+
+                    <div class="flex justify-end">
+                        <button id="btnSaveChapterNotes" class="px-5 py-2.5 bg-emerald-800 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition flex items-center gap-2 shadow-sm">
+                            <i data-lucide="save" class="w-4 h-4"></i>
+                            <span>Simpan Catatan & Draf</span>
+                        </button>
+                    </div>
+                </div>
+
+            </div>
+
+            <!-- Modal Footer -->
+            <div class="bg-slate-50 p-4 border-t border-slate-200 flex justify-between items-center">
+                <span class="text-xs text-slate-500">Gaya Bahasa: Hangat • Reflektif • Pastoral • Tidak Menggurui</span>
+                <button id="btnCloseKisiKisiBottom" class="px-5 py-2 bg-slate-800 hover:bg-slate-700 text-white rounded-xl text-xs font-semibold transition">
+                    Tutup
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- MODAL 2: OVERVIEW TOR (LENGKAP I - XXI) -->
+    <div id="modalOverviewTOR" class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 hidden flex items-center justify-center p-2 sm:p-4">
+        <div class="bg-white rounded-2xl shadow-2xl w-full max-w-5xl max-h-[92vh] flex flex-col overflow-hidden border border-slate-100">
+            <!-- Header -->
+            <div class="bg-emerald-950 text-white p-4 sm:p-5 flex justify-between items-center border-b border-emerald-900">
+                <div class="flex items-center space-x-3">
+                    <div class="bg-amber-500 p-2 rounded-lg text-emerald-950">
+                        <i data-lucide="book-open" class="w-5 h-5"></i>
+                    </div>
+                    <div>
+                        <span class="text-[10px] font-bold uppercase tracking-widest text-amber-400">Seri Buku Spiritualitas Ignasian • Yayasan Sesawi</span>
+                        <h2 class="text-base sm:text-lg font-bold font-serif-custom text-white leading-tight">TERM OF REFERENCE (TOR) LENGKAP PENULISAN BUKU</h2>
+                    </div>
+                </div>
+                <button id="btnCloseOverviewTOR" class="text-slate-300 hover:text-white p-1.5 rounded-lg hover:bg-emerald-800 transition">
+                    <i data-lucide="x" class="w-6 h-6"></i>
+                </button>
+            </div>
+
+            <!-- Sub-navigation Tabs inside TOR Modal -->
+            <div class="bg-slate-100 border-b border-slate-200 px-4 py-2 flex gap-2 overflow-x-auto text-xs font-semibold">
+                <button onclick="scrollToTORSection('tor-part-1')" class="px-3 py-1.5 bg-white hover:bg-emerald-50 text-emerald-900 rounded-md border border-slate-200 whitespace-nowrap shadow-xs">I–VI. Konsep & Tujuan</button>
+                <button onclick="scrollToTORSection('tor-part-2')" class="px-3 py-1.5 bg-white hover:bg-emerald-50 text-emerald-900 rounded-md border border-slate-200 whitespace-nowrap shadow-xs">VII–IX. Alokasi & Rancangan Bab</button>
+                <button onclick="scrollToTORSection('tor-part-3')" class="px-3 py-1.5 bg-white hover:bg-emerald-50 text-emerald-900 rounded-md border border-slate-200 whitespace-nowrap shadow-xs">X–XII. Format & Standar Teknis</button>
+                <button onclick="scrollToTORSection('tor-part-4')" class="px-3 py-1.5 bg-white hover:bg-emerald-50 text-emerald-900 rounded-md border border-slate-200 whitespace-nowrap shadow-xs">XIII–XVII. Gaya Bahasa & Elemen</button>
+                <button onclick="scrollToTORSection('tor-part-5')" class="px-3 py-1.5 bg-white hover:bg-emerald-50 text-emerald-900 rounded-md border border-slate-200 whitespace-nowrap shadow-xs">XVIII–XXI. Struktur & Checklist</button>
+            </div>
+
+            <!-- Scrollable Content -->
+            <div id="torScrollContainer" class="p-5 sm:p-7 overflow-y-auto space-y-8 custom-scrollbar text-sm text-slate-700 leading-relaxed">
+                
+                <!-- IDENTITAS DOKUMEN -->
+                <div class="bg-emerald-900 text-white p-5 rounded-xl shadow-inner flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+                    <div>
+                        <p class="text-xs text-amber-300 font-semibold uppercase tracking-wider">II. Judul Buku</p>
+                        <h3 class="text-lg sm:text-xl font-bold font-serif-custom mt-0.5">MEMPERSIAPKAN PASANGAN, MEMBENTUK KELUARGA IGNASIAN</h3>
+                        <p class="text-xs text-emerald-200 mt-1 italic">*Subjudul dapat dipertimbangkan kemudian setelah keseluruhan naskah selesai.</p>
+                    </div>
+                    <div class="bg-emerald-950/70 px-4 py-2.5 rounded-lg border border-emerald-800 text-xs shrink-0">
+                        <span class="text-emerald-300 block">Disusun oleh:</span>
+                        <span class="font-bold text-amber-400 text-sm">Gabriel Abdi Susanto</span>
+                    </div>
+                </div>
+
+                <!-- BAGIAN I - VI -->
+                <div id="tor-part-1" class="space-y-6">
+                    <section class="space-y-2">
+                        <h4 class="font-bold text-emerald-950 text-base border-b-2 border-amber-500 pb-1 inline-block">I. LATAR BELAKANG</h4>
+                        <p>Keluarga merupakan ruang pertama tempat seseorang belajar mencintai, membangun relasi, mengambil keputusan, menghadapi perbedaan, mengalami konflik, serta menemukan dan menghidupi iman. Karena itu, kehidupan keluarga tidak berhenti pada keberhasilan seseorang menemukan pasangan dan melangsungkan perkawinan, tetapi merupakan sebuah proses panjang untuk terus bertumbuh bersama.</p>
+                        <p>Naskah awal buku <em>“Mempersiapkan Pasangan Membentuk Keluarga Ignasian”</em> dikembangkan dengan memperluas alur sehingga tidak hanya berbicara mengenai kehidupan setelah menikah, tetapi dimulai sejak proses memilih pasangan dan mengambil keputusan untuk menikah. Alur tersebut kemudian berlanjut pada kehidupan perkawinan, pengasuhan anak, pengelolaan krisis, penemuan misi keluarga, dan akhirnya keluarga sebagai jalan hidup Ignasian.</p>
+                        <p>Spiritualitas Ignasian dalam buku ini hendaknya tidak tampil sebagai teori yang berdiri sendiri. Spiritualitas tersebut perlu hadir dalam pengalaman konkret pasangan dan keluarga: bagaimana pasangan mengambil keputusan, menghadapi perbedaan, berkomunikasi, mengelola uang, mendidik anak, menghadapi krisis, berdoa, melakukan <em>examen</em>, dan melakukan <em>discernment</em> dalam kehidupan sehari-hari.</p>
+                        <p>Karena itu, buku ini diarahkan menggunakan pendekatan <strong>kasuistik dan bottom-up</strong>, yakni berangkat dari kisah atau kasus konkret, kemudian mengajak pembaca membaca pengalaman tersebut, menemukan dinamika yang terjadi, melihat kehadiran Tuhan, membaca pengalaman dengan kacamata Ignasian, melakukan discernment, dan akhirnya menemukan langkah konkret.</p>
+                    </section>
+
+                    <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
+                        <section class="bg-slate-50 p-4 rounded-xl border border-slate-200 space-y-2">
+                            <h4 class="font-bold text-emerald-950 text-sm uppercase tracking-wider">III. TUJUAN PENULISAN</h4>
+                            <ul class="list-disc list-inside space-y-1 text-xs sm:text-sm text-slate-700">
+                                <li>Membantu pasangan mempersiapkan diri secara lebih matang sebelum menikah.</li>
+                                <li>Membantu pasangan memahami kehidupan perkawinan sebagai proses pertumbuhan bersama.</li>
+                                <li>Membantu pasangan membaca perbedaan, konflik, dan krisis secara lebih jernih.</li>
+                                <li>Memperkenalkan dan menghidupkan <em>discernment</em> Ignasian dalam pengambilan keputusan keluarga.</li>
+                                <li>Membantu pasangan memahami cinta, seksualitas, dan keintiman sebagai bagian integral kehidupan perkawinan.</li>
+                                <li>Membantu pasangan mempersiapkan diri menjadi orang tua dan mendidik anak.</li>
+                                <li>Membantu keluarga menemukan arah, panggilan, dan misi bersama.</li>
+                                <li>Menghadirkan spiritualitas Ignasian dalam praktik kehidupan keluarga sehari-hari.</li>
+                                <li>Mengajak keluarga melihat kehidupan keluarga sebagai perjalanan yang terus membutuhkan <em>discernment</em>.</li>
+                            </ul>
+                        </section>
+
+                        <section class="bg-slate-50 p-4 rounded-xl border border-slate-200 space-y-2">
+                            <h4 class="font-bold text-emerald-950 text-sm uppercase tracking-wider">IV. SASARAN PEMBACA</h4>
+                            <ul class="list-disc list-inside space-y-1 text-xs sm:text-sm text-slate-700">
+                                <li>Pasangan yang sedang berpacaran dan mempersiapkan perkawinan.</li>
+                                <li>Pasangan yang sedang mempersiapkan perkawinan Katolik.</li>
+                                <li>Pasangan suami-istri & keluarga muda.</li>
+                                <li>Pasangan yang ingin memperdalam spiritualitas keluarga.</li>
+                                <li>Keluarga yang ingin mengenal spiritualitas Ignasian.</li>
+                                <li>Pendamping keluarga, pendamping perkawinan, dan komunitas pendampingan keluarga.</li>
+                            </ul>
+                            <div class="mt-3 p-2.5 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-950">
+                                <strong>Catatan Bahasa:</strong> Bahasa buku harus dapat dipahami oleh pembaca umum dan tidak terlalu akademis, meskipun tetap memiliki dasar teologis dan spiritual yang kuat.
+                            </div>
+                        </section>
+                    </div>
+
+                    <section class="space-y-3">
+                        <h4 class="font-bold text-emerald-950 text-base border-b-2 border-amber-500 pb-1 inline-block">V. KONSEP DAN PENDEKATAN BUKU</h4>
+                        <div class="bg-emerald-50 border-l-4 border-emerald-700 p-4 rounded-r-xl">
+                            <p class="font-bold text-emerald-900 text-xs uppercase mb-1">A. Pendekatan Utama: Pengalaman → Refleksi → Discernment → Tindakan</p>
+                            <p class="font-semibold text-emerald-950 text-xs sm:text-sm">KISAH → APA YANG TERJADI? → MENGAPA INI TERJADI? → APA YANG DIALAMI PASANGAN? → DI MANA TUHAN HADIR? → KACAMATA IGNASIAN → DISCERNMENT → LANGKAH KONKRET</p>
+                        </div>
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                            <div class="bg-white p-3.5 rounded-xl border border-slate-200">
+                                <p class="font-bold text-slate-800 text-xs uppercase mb-2">B. Karakter Tulisan</p>
+                                <div class="flex flex-wrap gap-1.5 text-xs">
+                                    <span class="px-2.5 py-1 bg-slate-100 rounded-full font-medium">Reflektif</span>
+                                    <span class="px-2.5 py-1 bg-slate-100 rounded-full font-medium">Naratif</span>
+                                    <span class="px-2.5 py-1 bg-slate-100 rounded-full font-medium">Konkret</span>
+                                    <span class="px-2.5 py-1 bg-slate-100 rounded-full font-medium">Hangat</span>
+                                    <span class="px-2.5 py-1 bg-slate-100 rounded-full font-medium">Mudah dibaca</span>
+                                    <span class="px-2.5 py-1 bg-slate-100 rounded-full font-medium">Dekat pengalaman keluarga</span>
+                                    <span class="px-2.5 py-1 bg-slate-100 rounded-full font-medium">Tidak menggurui</span>
+                                    <span class="px-2.5 py-1 bg-slate-100 rounded-full font-medium">Tidak menghakimi</span>
+                                    <span class="px-2.5 py-1 bg-slate-100 rounded-full font-medium">Kedalaman spiritual</span>
+                                </div>
+                            </div>
+                            <div class="bg-rose-50/70 p-3.5 rounded-xl border border-rose-200">
+                                <p class="font-bold text-rose-900 text-xs uppercase mb-1">C. Prinsip Penting</p>
+                                <p class="text-xs text-rose-950">Jangan membuat buku ini menjadi buku teori tentang keluarga. Teori diperlukan sebagai penerang pengalaman, bukan sebagai isi utama yang membuat pembaca jauh dari realitas kehidupan.</p>
+                            </div>
+                        </div>
+                    </section>
+
+                    <section class="space-y-2">
+                        <h4 class="font-bold text-emerald-950 text-base border-b-2 border-amber-500 pb-1 inline-block">VI. STRUKTUR BESAR BUKU (7 TAHAP PERJALANAN)</h4>
+                        <div class="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2 text-center text-xs">
+                            <div class="p-2.5 bg-emerald-900 text-white rounded-lg font-medium">1. Memilih pasangan</div>
+                            <div class="p-2.5 bg-emerald-800 text-white rounded-lg font-medium">2. Memutuskan menikah</div>
+                            <div class="p-2.5 bg-emerald-700 text-white rounded-lg font-medium">3. Membangun perkawinan</div>
+                            <div class="p-2.5 bg-teal-700 text-white rounded-lg font-medium">4. Menjadi orang tua</div>
+                            <div class="p-2.5 bg-amber-600 text-white rounded-lg font-medium">5. Menghadapi krisis</div>
+                            <div class="p-2.5 bg-amber-700 text-white rounded-lg font-medium">6. Menemukan misi keluarga</div>
+                            <div class="p-2.5 bg-emerald-950 text-amber-300 rounded-lg font-medium">7. Keluarga jalan Ignasian</div>
+                        </div>
+                    </section>
+                </div>
+
+                <!-- BAGIAN VII - IX -->
+                <div id="tor-part-2" class="space-y-6 pt-4 border-t border-slate-200">
+                    <section class="space-y-3">
+                        <h4 class="font-bold text-emerald-950 text-base border-b-2 border-amber-500 pb-1 inline-block">VII, VIII & IX. ALOKASI HALAMAN & RANCANGAN SETIAP BAB</h4>
+                        <p class="text-xs text-slate-600">Ukuran buku: <strong>A5 (148 × 210 mm)</strong> • Font utama: <strong>Garamond</strong> • Target keseluruhan: <strong>±250 halaman</strong> (16 Bab + Epilog).</p>
+                        
+                        <div class="overflow-x-auto border border-slate-200 rounded-xl">
+                            <table class="min-w-full divide-y divide-slate-200 text-xs">
+                                <thead class="bg-slate-100 text-slate-800 font-bold">
+                                    <tr>
+                                        <th class="px-3 py-2.5 text-left">Bagian / Bab</th>
+                                        <th class="px-3 py-2.5 text-left">Pokok Bahasan Utama</th>
+                                        <th class="px-3 py-2.5 text-center w-24">Target Hlm</th>
+                                        <th class="px-3 py-2.5 text-left w-36">Penulis (TOR)</th>
+                                    </tr>
+                                </thead>
+                                <tbody class="divide-y divide-slate-200 bg-white">
+                                    <tr class="bg-slate-50/70 font-medium"><td class="px-3 py-2">Halaman Awal (Front Matter)</td><td class="px-3 py-2 text-slate-500">Judul, Copyright, Persembahan, Kata Pengantar, Prakata, Daftar Isi</td><td class="px-3 py-2 text-center">12</td><td class="px-3 py-2 text-slate-400">-</td></tr>
+                                    <tr><td class="px-3 py-2 font-semibold text-emerald-900">BAB 1 — Mengapa Memilih Tema Ini?</td><td class="px-3 py-2">Realitas keluarga; keberhasilan/kegagalan; pengaruh dinamika pasangan pada anak; jalan ala Ignasian.</td><td class="px-3 py-2 text-center font-semibold">10</td><td class="px-3 py-2 text-slate-400">-</td></tr>
+                                    <tr><td class="px-3 py-2 font-semibold text-emerald-900">BAB 2 — Memilih Pasangan: Cinta, Kebebasan, dan Discernment</td><td class="px-3 py-2">Pribadi nyata vs gambaran ideal; red flags; perbedaan destruktif; ketertarikan, kebutuhan, panggilan.</td><td class="px-3 py-2 text-center font-semibold">14</td><td class="px-3 py-2 text-slate-400">-</td></tr>
+                                    <tr class="bg-amber-50/40"><td class="px-3 py-2 font-semibold text-emerald-900">BAB 3 — Discernment sebelum Menikah</td><td class="px-3 py-2">Consolation & desolation; gerak & kebebasan batin; keterikatan tidak sehat; magis.</td><td class="px-3 py-2 text-center font-semibold">14</td><td class="px-3 py-2 font-bold text-emerald-800">FEBRI</td></tr>
+                                    <tr><td class="px-3 py-2 font-semibold text-emerald-900">BAB 4 — Dua Pribadi yang Berbeda</td><td class="px-3 py-2">Sumber perbedaan; menyatukan persepsi dan visi; menerima pasangan sebagai pribadi berbeda.</td><td class="px-3 py-2 text-center font-semibold">12</td><td class="px-3 py-2 text-slate-400">-</td></tr>
+                                    <tr><td class="px-3 py-2 font-semibold text-emerald-900">BAB 5 — Membangun Komunikasi dan Visi Bersama</td><td class="px-3 py-2">Bahasa bersama; kebutuhan, harapan, batas & prioritas; weekly check-in; keputusan bersama.</td><td class="px-3 py-2 text-center font-semibold">12</td><td class="px-3 py-2 text-slate-400">-</td></tr>
+                                    <tr><td class="px-3 py-2 font-semibold text-emerald-900">BAB 6 — Cinta yang Mempersatukan</td><td class="px-3 py-2">Evaluasi rasa cinta; agape; hambatan cinta; cinta & kehendak; mencintai pribadi nyata.</td><td class="px-3 py-2 text-center font-semibold">12</td><td class="px-3 py-2 text-slate-400">-</td></tr>
+                                    <tr><td class="px-3 py-2 font-semibold text-emerald-900">BAB 7 — Tubuh, Seksualitas, dan Keintiman</td><td class="px-3 py-2">Seksualitas integral pribadi; keintiman emosional; komunikasi seksual; kesetiaan; kesuburan; bahasa cinta.</td><td class="px-3 py-2 text-center font-semibold">16</td><td class="px-3 py-2 text-slate-400">-</td></tr>
+                                    <tr class="bg-amber-50/40"><td class="px-3 py-2 font-semibold text-emerald-900">BAB 8 — Memasuki Perkawinan sebagai Sakramen</td><td class="px-3 py-2">Belajar mencintai dari Yesus; ikatan sakramental; konsekuensi perkawinan Gereja; janji perkawinan.</td><td class="px-3 py-2 text-center font-semibold">12</td><td class="px-3 py-2 font-bold text-emerald-800">SIGIT KURNIAWAN</td></tr>
+                                    <tr><td class="px-3 py-2 font-semibold text-emerald-900">BAB 9 — Keluarga Asal, Keluarga Baru</td><td class="px-3 py-2">Meninggalkan & melekat; orang tua & mertua; batas sehat; loyalitas; campur tangan keluarga besar.</td><td class="px-3 py-2 text-center font-semibold">14</td><td class="px-3 py-2 text-slate-400">-</td></tr>
+                                    <tr class="bg-amber-50/40"><td class="px-3 py-2 font-semibold text-emerald-900">BAB 10 — Menjadi Orang Tua dan Mendidik Anak</td><td class="px-3 py-2">Perubahan relasi; pola asuh; disiplin; pendidikan iman; teknologi; teladan; membantu anak menemukan Tuhan.</td><td class="px-3 py-2 text-center font-semibold">16</td><td class="px-3 py-2 font-bold text-emerald-800">HERI WIDODO</td></tr>
+                                    <tr><td class="px-3 py-2 font-semibold text-emerald-900">BAB 11 — Uang, Pekerjaan, dan Pilihan Gaya Hidup</td><td class="px-3 py-2">Keuangan; utang; rekening bersama/terpisah; gaya hidup; pendidikan anak & karier; prioritas material.</td><td class="px-3 py-2 text-center font-semibold">14</td><td class="px-3 py-2 text-slate-400">-</td></tr>
+                                    <tr><td class="px-3 py-2 font-semibold text-emerald-900">BAB 12 — Krisis-Krisis dalam Kehidupan Keluarga</td><td class="px-3 py-2">Krisis rutinitas, anak, finansial, pihak ketiga; membaca krisis untuk di-discern; jalan kasih Ignasian.</td><td class="px-3 py-2 text-center font-semibold">14</td><td class="px-3 py-2 text-slate-400">-</td></tr>
+                                    <tr><td class="px-3 py-2 font-semibold text-emerald-900">BAB 13 — Keluarga sebagai Misi</td><td class="px-3 py-2">Ruang menemukan Tuhan; melayani; membangun masyarakat; merawat ciptaan; saksi iman.</td><td class="px-3 py-2 text-center font-semibold">12</td><td class="px-3 py-2 text-slate-400">-</td></tr>
+                                    <tr><td class="px-3 py-2 font-semibold text-emerald-900">BAB 14 — Spiritualitas Ignasian dalam Kehidupan Keluarga</td><td class="px-3 py-2">Awam Yesuit; doa pasangan; ketika pasangan enggan berdoa; examen & discernment keluarga.</td><td class="px-3 py-2 text-center font-semibold">18</td><td class="px-3 py-2 text-slate-400">-</td></tr>
+                                    <tr><td class="px-3 py-2 font-semibold text-emerald-900">BAB 15 — Keluarga yang Terus Melakukan Discernment</td><td class="px-3 py-2">Keluarga tidak pernah selesai dibentuk; membaca gerak batin; memilih yang lebih baik; cara hidup.</td><td class="px-3 py-2 text-center font-semibold">12</td><td class="px-3 py-2 text-slate-400">-</td></tr>
+                                    <tr><td class="px-3 py-2 font-semibold text-emerald-900">BAB 16 — Kisah-Kisah Keluarga Ignasian</td><td class="px-3 py-2">Cerita nyata/kasus konkret dengan alur utuh bottom-up Ignasian.</td><td class="px-3 py-2 text-center font-semibold">16</td><td class="px-3 py-2 text-slate-400">-</td></tr>
+                                    <tr class="bg-emerald-50/60"><td class="px-3 py-2 font-semibold text-emerald-950">IX. EPILOG — Menemukan Tuhan dalam Perjalanan Keluarga</td><td class="px-3 py-2">Diarahkan seperti “Retret Keluarga” bahwa keluarga terus belajar berjalan bersama Tuhan.</td><td class="px-3 py-2 text-center font-semibold">8</td><td class="px-3 py-2 text-slate-400">-</td></tr>
+                                    <tr class="bg-slate-50/70 font-medium"><td class="px-3 py-2">Halaman Akhir (Back Matter)</td><td class="px-3 py-2 text-slate-500">Daftar Pustaka, Tentang Penulis, Tentang Yayasan Sesawi, Ucapan Terima Kasih</td><td class="px-3 py-2 text-center">12</td><td class="px-3 py-2 text-slate-400">-</td></tr>
+                                    <tr class="bg-emerald-950 text-white font-bold"><td class="px-3 py-2.5">TOTAL TARGET HALAMAN</td><td class="px-3 py-2.5 text-amber-300">Seluruh Naskah Buku</td><td class="px-3 py-2.5 text-center text-amber-400">250</td><td class="px-3 py-2.5">-</td></tr>
+                                </tbody>
+                            </table>
+                        </div>
+                    </section>
+                </div>
+
+                <!-- BAGIAN X - XII -->
+                <div id="tor-part-3" class="space-y-6 pt-4 border-t border-slate-200">
+                    <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
+                        <section class="bg-slate-50 p-4 rounded-xl border border-slate-200 space-y-2">
+                            <h4 class="font-bold text-emerald-950 text-sm uppercase tracking-wider">X & XI. FORMAT PENULISAN & TEMPLATE KATA</h4>
+                            <ol class="list-decimal list-inside space-y-1 text-xs text-slate-700">
+                                <li><strong>Judul Bab:</strong> Singkat, kuat, menggambarkan pokok bahasan.</li>
+                                <li><strong>Pembuka / Lead:</strong> ±½–1 hlm (500–700 kata). Kisah/dialog/pertanyaan dekat pembaca.</li>
+                                <li><strong>Kisah / Kasus:</strong> ±1–3 hlm (1.000–1.500 kata). Kasus konkret relevan, identitas disamarkan.</li>
+                                <li><strong>Apa yang Terjadi?:</strong> (700–1.000 kata). Fakta & dinamika tanpa menghakimi.</li>
+                                <li><strong>Mengapa Ini Terjadi?:</strong> (700–1.000 kata). Akar persoalan, masa lalu, ketakutan, nilai.</li>
+                                <li><strong>Apa yang Dialami Pasangan?:</strong> (700–1.000 kata). Perasaan, sukacita, <em>consolation/desolation</em>.</li>
+                                <li><strong>Di Mana Tuhan Hadir?:</strong> (500–800 kata). Jembatan pengalaman konkret & iman.</li>
+                                <li><strong>Kacamata Ignasian:</strong> (1.000–1.500 kata). <em>Discernment, magis, examen,</em> kebebasan batin.</li>
+                                <li><strong>Discernment:</strong> (700–1.000 kata). Membedakan gerak kehidupan vs keterikatan.</li>
+                                <li><strong>Langkah Konkret:</strong> (500–800 kata). Praktik nyata bagi pasangan/keluarga.</li>
+                                <li><strong>Pertanyaan Refleksi:</strong> Disarankan 5–8 pertanyaan refleksi.</li>
+                                <li><strong>Penutup Bab:</strong> ±½ hlm (300–500 kata). Ajakan melanjutkan perjalanan ke bab berikut.</li>
+                            </ol>
+                        </section>
+
+                        <section class="bg-slate-50 p-4 rounded-xl border border-slate-200 space-y-2">
+                            <h4 class="font-bold text-emerald-950 text-sm uppercase tracking-wider">XII. STANDAR TEKNIS NASKAH</h4>
+                            <div class="overflow-hidden border border-slate-200 rounded-lg bg-white">
+                                <table class="min-w-full divide-y divide-slate-200 text-xs">
+                                    <tbody class="divide-y divide-slate-100">
+                                        <tr><td class="px-3 py-1.5 font-semibold bg-slate-50 w-1/2">Ukuran Buku</td><td class="px-3 py-1.5">A5 — 148 × 210 mm</td></tr>
+                                        <tr><td class="px-3 py-1.5 font-semibold bg-slate-50">Font Utama & Ukuran Isi</td><td class="px-3 py-1.5">Garamond — 11 pt</td></tr>
+                                        <tr><td class="px-3 py-1.5 font-semibold bg-slate-50">Judul Bab</td><td class="px-3 py-1.5">18–20 pt</td></tr>
+                                        <tr><td class="px-3 py-1.5 font-semibold bg-slate-50">Subjudul Utama / Tingkat 2</td><td class="px-3 py-1.5">14 pt / 12 pt bold</td></tr>
+                                        <tr><td class="px-3 py-1.5 font-semibold bg-slate-50">Spasi & Alignment</td><td class="px-3 py-1.5">1,15–1,2 | Justify</td></tr>
+                                        <tr><td class="px-3 py-1.5 font-semibold bg-slate-50">First Line Indent</td><td class="px-3 py-1.5">±0,5 cm</td></tr>
+                                        <tr><td class="px-3 py-1.5 font-semibold bg-slate-50">Margin (Ki / Ka / Atas / Bawah)</td><td class="px-3 py-1.5">2 cm / 1,7 cm / 1,8 cm / 1,8 cm</td></tr>
+                                        <tr><td class="px-3 py-1.5 font-semibold bg-slate-50">Istilah Asing & Kutipan Panjang</td><td class="px-3 py-1.5"><em>Italic</em> | Block quote</td></tr>
+                                    </tbody>
+                                </table>
+                            </div>
+                        </section>
+                    </div>
+                </div>
+
+                <!-- BAGIAN XIII - XVII -->
+                <div id="tor-part-4" class="space-y-6 pt-4 border-t border-slate-200">
+                    <div class="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
+                        <div class="bg-white p-4 rounded-xl border border-slate-200 space-y-2">
+                            <h5 class="font-bold text-emerald-900 uppercase">XIII. Gaya Bahasa</h5>
+                            <p class="font-semibold text-emerald-700">Hangat • Reflektif • Komunikatif • Dewasa • Pastoral • Tidak Menggurui</p>
+                            <p class="text-slate-600">Hindari bahasa akademis berat, kalimat terlalu panjang, istilah psikologi/teologi tanpa penjelasan, penghakiman, generalisasi, dan istilah Ignasian berlebihan tanpa konteks pengalaman.</p>
+                        </div>
+                        <div class="bg-white p-4 rounded-xl border border-slate-200 space-y-2">
+                            <h5 class="font-bold text-emerald-900 uppercase">XIV. Kutipan & Referensi</h5>
+                            <p class="text-slate-600">Wajib mencantumkan sumber untuk kutipan Alkitab, dokumen Gereja, tulisan St. Ignatius Loyola, hasil penelitian, data statistik, atau pendapat ahli. Gunakan catatan kaki untuk keseragaman.</p>
+                        </div>
+                        <div class="bg-white p-4 rounded-xl border border-slate-200 space-y-2">
+                            <h5 class="font-bold text-emerald-900 uppercase">XV. Standar Kisah Nyata</h5>
+                            <ul class="list-disc list-inside text-slate-600 space-y-0.5">
+                                <li>Relevan dengan tema bab.</li>
+                                <li>Identitas orang dilindungi.</li>
+                                <li>Tidak mengeksploitasi penderitaan.</li>
+                                <li>Tidak menghakimi kasus.</li>
+                                <li>Berujung pada langkah konkret.</li>
+                            </ul>
+                        </div>
+                    </div>
+
+                    <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        <div class="bg-amber-50/80 p-4 rounded-xl border border-amber-200 space-y-2">
+                            <h5 class="font-bold text-amber-950 text-xs uppercase">XVI. Tiga Benang Merah Ignasian (Wajib Terasa di Seluruh Buku)</h5>
+                            <ol class="list-decimal list-inside text-xs text-amber-950 space-y-1">
+                                <li><strong>Discernment sebelum menikah:</strong> Tidak hanya digunakan saat keluarga mengalami krisis.</li>
+                                <li><strong>Seksualitas dan keintiman:</strong> Dibahas sebagai bagian integral pribadi dan bahasa cinta.</li>
+                                <li><strong>Keluarga sebagai misi:</strong> Diarahkan untuk menemukan Tuhan, mencintai, melayani, dan menjadi saksi iman.</li>
+                            </ol>
+                        </div>
+
+                        <div class="bg-emerald-50/80 p-4 rounded-xl border border-emerald-200 space-y-2">
+                            <h5 class="font-bold text-emerald-950 text-xs uppercase">XVII. Elemen Praktis yang Disarankan dalam Bab</h5>
+                            <div class="grid grid-cols-2 gap-2 text-xs text-emerald-950">
+                                <div><strong>• BERHENTI SEJENAK:</strong> Pertanyaan refleksi.</div>
+                                <div><strong>• COBA BICARAKAN:</strong> Dijawab bersama pasangan.</div>
+                                <div><strong>• DALAM DOA:</strong> Panduan doa singkat.</div>
+                                <div><strong>• DISCERNMENT:</strong> Membaca gerakan batin.</div>
+                                <div class="col-span-2"><strong>• LANGKAH KECIL:</strong> Satu tindakan konkret yang dilakukan minggu itu.</div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- BAGIAN XVIII - XXI -->
+                <div id="tor-part-5" class="space-y-6 pt-4 border-t border-slate-200">
+                    <div class="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
+                        <div class="bg-slate-50 p-3.5 rounded-xl border border-slate-200">
+                            <h5 class="font-bold text-slate-900 uppercase mb-1.5">XVIII. Halaman Awal (±12 Hlm)</h5>
+                            <ul class="list-disc list-inside text-slate-600 space-y-0.5">
+                                <li>Halaman judul & copyright</li>
+                                <li>Halaman persembahan</li>
+                                <li>Kata Pengantar & Prakata</li>
+                                <li>Daftar Isi</li>
+                                <li>Pengantar perjalanan buku</li>
+                            </ul>
+                        </div>
+                        <div class="bg-slate-50 p-3.5 rounded-xl border border-slate-200">
+                            <h5 class="font-bold text-slate-900 uppercase mb-1.5">XIX. Halaman Akhir (±12 Hlm)</h5>
+                            <ul class="list-disc list-inside text-slate-600 space-y-0.5">
+                                <li>Epilog</li>
+                                <li>Daftar pustaka</li>
+                                <li>Tentang penulis</li>
+                                <li>Tentang Yayasan Sesawi</li>
+                                <li>Ucapan terima kasih</li>
+                            </ul>
+                        </div>
+                        <div class="bg-emerald-900 text-white p-3.5 rounded-xl">
+                            <h5 class="font-bold text-amber-400 uppercase mb-1.5">XX. Hasil Akhir Diharapkan</h5>
+                            <p class="text-emerald-100 leading-relaxed">Bukan sekadar buku "cara mempunyai keluarga yang baik", melainkan buku yang mengajak keluarga terus belajar membaca kehidupan, mengenali gerak batin, dan berjalan bersama Tuhan.</p>
+                        </div>
+                    </div>
+
+                    <section class="bg-slate-100 p-4 rounded-xl border border-slate-300 space-y-2">
+                        <h4 class="font-bold text-slate-900 text-xs uppercase tracking-wider">XXI. CHECKLIST EDITORIAL UNTUK PENULIS BAB</h4>
+                        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 text-xs text-slate-700">
+                            <div class="flex items-start gap-1.5"><i data-lucide="check-square" class="w-4 h-4 text-emerald-700 shrink-0 mt-0.5"></i><span>Tema bab sesuai arsitektur buku.</span></div>
+                            <div class="flex items-start gap-1.5"><i data-lucide="check-square" class="w-4 h-4 text-emerald-700 shrink-0 mt-0.5"></i><span>Ada pengalaman/kasus konkret.</span></div>
+                            <div class="flex items-start gap-1.5"><i data-lucide="check-square" class="w-4 h-4 text-emerald-700 shrink-0 mt-0.5"></i><span>Ada refleksi atas pengalaman.</span></div>
+                            <div class="flex items-start gap-1.5"><i data-lucide="check-square" class="w-4 h-4 text-emerald-700 shrink-0 mt-0.5"></i><span>Ada kaitan spiritualitas Ignasian.</span></div>
+                            <div class="flex items-start gap-1.5"><i data-lucide="check-square" class="w-4 h-4 text-emerald-700 shrink-0 mt-0.5"></i><span>Ada unsur discernment.</span></div>
+                            <div class="flex items-start gap-1.5"><i data-lucide="check-square" class="w-4 h-4 text-emerald-700 shrink-0 mt-0.5"></i><span>Ada langkah konkret.</span></div>
+                            <div class="flex items-start gap-1.5"><i data-lucide="check-square" class="w-4 h-4 text-emerald-700 shrink-0 mt-0.5"></i><span>Bahasa tidak menggurui.</span></div>
+                            <div class="flex items-start gap-1.5"><i data-lucide="check-square" class="w-4 h-4 text-emerald-700 shrink-0 mt-0.5"></i><span>Istilah asing dijelaskan.</span></div>
+                            <div class="flex items-start gap-1.5"><i data-lucide="check-square" class="w-4 h-4 text-emerald-700 shrink-0 mt-0.5"></i><span>Kutipan mempunyai sumber.</span></div>
+                            <div class="flex items-start gap-1.5"><i data-lucide="check-square" class="w-4 h-4 text-emerald-700 shrink-0 mt-0.5"></i><span>Identitas kasus dilindungi.</span></div>
+                            <div class="flex items-start gap-1.5"><i data-lucide="check-square" class="w-4 h-4 text-emerald-700 shrink-0 mt-0.5"></i><span>Panjang naskah sesuai target.</span></div>
+                            <div class="flex items-start gap-1.5"><i data-lucide="check-square" class="w-4 h-4 text-emerald-700 shrink-0 mt-0.5"></i><span>Tidak mengulang bab lain berlebihan.</span></div>
+                            <div class="flex items-start gap-1.5"><i data-lucide="check-square" class="w-4 h-4 text-emerald-700 shrink-0 mt-0.5"></i><span>Kesinambungan antarbab terjaga.</span></div>
+                        </div>
+                    </section>
+                </div>
+
+            </div>
+
+            <!-- Modal Footer -->
+            <div class="bg-slate-50 p-4 border-t border-slate-200 flex justify-between items-center">
+                <span class="text-xs text-slate-500 hidden sm:inline">Dokumen TOR Naskah Revisi — Yayasan Sesawi</span>
+                <button id="btnCloseOverviewTORBottom" class="px-5 py-2 bg-emerald-900 hover:bg-emerald-800 text-white rounded-xl text-xs font-semibold transition ml-auto">
+                    Tutup Panduan TOR
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- JAVASCRIPT LOGIC -->
+    <script>
+        // Data Master 16 Bab + Epilog berdasarkan TOR & Kisi-Kisi
+        const chaptersData = [
+            {
+                id: 1,
+                section: 1,
+                sectionTitle: "Bagian I — Memulai Perjalanan & Fondasi",
+                title: "BAB 1 — Mengapa Memilih Tema Ini?",
+                targetPage: 10,
+                defaultAuthor: "",
+                focus: "Menjelaskan mengapa kehidupan keluarga perlu dibaca sebagai perjalanan pertumbuhan, bukan sekadar keberhasilan menikah.",
+                questions: [
+                    "Apa pengalaman atau pengamatan yang membuat tema keluarga Ignasian penting untuk dibahas sekarang?",
+                    "Situasi keluarga seperti apa yang menunjukkan bahwa keberhasilan dan kegagalan keluarga tidak pernah sederhana?",
+                    "Bagaimana dinamika relasi suami-istri dapat memengaruhi anak, baik secara langsung maupun tidak langsung?",
+                    "Bagaimana lingkungan sosial, budaya, ekonomi, teknologi, dan keluarga besar membentuk kehidupan keluarga?",
+                    "Mengapa nasihat umum tentang keluarga kadang tidak cukup untuk membantu pasangan menghadapi realitasnya?",
+                    "Apa yang ditawarkan pendekatan Ignasian ketika keluarga perlu membaca pengalaman, mengambil keputusan, atau menghadapi konflik?",
+                    "Apa yang dimaksud dengan keluarga yang terus bertumbuh dan terus belajar berjalan bersama Tuhan?"
+                ],
+                caseGuidance: "Pilih satu kisah pembuka yang memperlihatkan kompleksitas kehidupan keluarga tanpa menjadikan satu keluarga sebagai contoh ideal atau buruk.",
+                practicalStep: "Ajak pembaca menuliskan satu harapan dan satu pertanyaan terbesar tentang perjalanan relasi atau keluarganya.",
+                reflections: [
+                    "Bagian mana dari pengalaman ini yang paling dekat dengan kehidupan saya atau keluarga saya?",
+                    "Apa yang saya rasakan dan butuhkan, tetapi belum saya ungkapkan dengan jujur?",
+                    "Gerak batin apa yang membawa saya kepada kasih, kebebasan, dan kehidupan?",
+                    "Di mana saya dapat mengenali kehadiran Tuhan dalam situasi ini?",
+                    "Langkah kecil apa yang dapat saya lakukan dalam minggu ini?"
+                ]
+            },
+            {
+                id: 2,
+                section: 1,
+                sectionTitle: "Bagian I — Memulai Perjalanan & Fondasi",
+                title: "BAB 2 — Memilih Pasangan: Cinta, Kebebasan, dan Discernment",
+                targetPage: 14,
+                defaultAuthor: "",
+                focus: "Membantu pembaca membedakan ketertarikan, kebutuhan, gambaran ideal, cinta kepada pribadi nyata, dan kemungkinan panggilan hidup bersama.",
+                questions: [
+                    "Apa yang mula-mula membuat tokoh tertarik kepada pasangannya?",
+                    "Ketika bertanya 'Mengapa saya memilih dia?', jawaban apa yang muncul—dan apa yang mungkin tersembunyi di baliknya?",
+                    "Apakah saya mencintai pribadi yang nyata atau gambaran tentang dirinya yang saya bangun sendiri?",
+                    "Kebutuhan emosional, ketakutan akan kesepian, tekanan keluarga, usia, atau tuntutan sosial apa yang memengaruhi pilihan?",
+                    "Hal-hal apa yang perlu diketahui sebelum menikah: nilai hidup, iman, uang, pekerjaan, anak, keluarga asal, seksualitas, dan cara menyelesaikan konflik?",
+                    "Apa saja red flags yang tidak boleh ditutupi oleh romantisme atau harapan bahwa pasangan pasti berubah?",
+                    "Bagaimana kebebasan batin membantu seseorang memilih tanpa dikuasai ketakutan atau tekanan?"
+                ],
+                caseGuidance: "Gunakan kisah seseorang yang harus membedakan cinta kepada pribadi nyata dari ketergantungan, tekanan, atau fantasi tentang pasangan.",
+                practicalStep: "Buat latihan percakapan: 'Hal yang saya kagumi darimu', 'hal yang masih perlu saya pahami', dan 'hal yang perlu kita bicarakan sebelum menikah'.",
+                reflections: [
+                    "Apakah saya mencintai pribadi pasangan saya atau sekadar gambaran ideal saya?",
+                    "Apakah ada ketakutan atau tekanan sosial yang mendominasi pilihan saya?",
+                    "Bagaimana saya membawa calon pasangan saya ke dalam doa mendalam?"
+                ]
+            },
+            {
+                id: 3,
+                section: 1,
+                sectionTitle: "Bagian I — Memulai Perjalanan & Fondasi",
+                title: "BAB 3 — Discernment sebelum Menikah",
+                targetPage: 14,
+                defaultAuthor: "FEBRI",
+                focus: "Menunjukkan bahwa discernment bukan alat untuk membenarkan keputusan yang sudah dibuat, melainkan proses mendengarkan dan menguji gerak batin dengan jujur.",
+                questions: [
+                    "Apa keputusan konkret yang sedang dipertimbangkan pasangan dalam kisah ini?",
+                    "Apa yang dimaksud consolation dan desolation dalam konteks pengambilan keputusan relasi?",
+                    "Bagaimana membedakan rasa senang sesaat, rasa takut, ketenangan mendalam, dan kebebasan batin?",
+                    "Gerak batin apa yang muncul ketika pasangan membayangkan menikah, menunda, atau mengakhiri relasi?",
+                    "Apakah ada keterikatan tidak sehat (takut ditinggalkan, ingin menyelamatkan pasangan, atau memenuhi harapan orang lain)?",
+                    "Apa arti magis dalam pilihan pasangan—bukan mengejar yang lebih hebat, melainkan memilih yang lebih mengarah pada kasih dan kehidupan?"
+                ],
+                caseGuidance: "Pilih kisah pasangan yang mengalami keraguan menjelang menikah, lalu tampilkan proses membaca keraguan tanpa langsung menyimpulkan jawabannya.",
+                practicalStep: "Sediakan lembar discernment: keputusan yang dihadapi, gerak batin, sumber gerak tersebut, nilai yang dipertaruhkan, dan langkah berikutnya.",
+                reflections: [
+                    "Gerak batin apa (consolation/desolation) yang mendominasi saat saya memikirkan masa depan bersama?",
+                    "Apakah keputusan saya dilandasi kebebasan batin atau keterikatan yang belum pulih?",
+                    "Di mana titik magis yang lebih mengarahkan kami pada pelayanan Tuhan?"
+                ]
+            },
+            {
+                id: 4,
+                section: 2,
+                sectionTitle: "Bagian II — Kehidupan Bersama & Keintiman",
+                title: "BAB 4 — Dua Pribadi yang Berbeda",
+                targetPage: 12,
+                defaultAuthor: "",
+                focus: "Membantu pasangan memahami sumber perbedaan, menerima keunikan, dan mengelola perbedaan tanpa menghapus diri masing-masing.",
+                questions: [
+                    "Perbedaan apa yang paling sering memicu ketegangan dalam kisah pasangan?",
+                    "Bagaimana pola komunikasi, pengalaman masa kecil, budaya, karakter, dan kebiasaan keluarga membentuk pandangan?",
+                    "Apa perbedaan antara perbedaan pendapat, ketidakcocokan nilai mendasar, dan perilaku yang merusak?",
+                    "Apa yang sebenarnya dipertaruhkan di balik perdebatan yang tampaknya sepele?",
+                    "Apa arti menerima pasangan sebagai pribadi yang berbeda, bukan proyek untuk diubah?",
+                    "Kapan kompromi menumbuhkan relasi, dan kapan kompromi justru mengorbankan martabat?"
+                ],
+                caseGuidance: "Pilih konflik sehari-hari yang tampak kecil tetapi mengungkap perbedaan nilai, pola keluarga, atau kebutuhan yang lebih dalam.",
+                practicalStep: "Latihan mendengarkan: masing-masing menjelaskan sudut pandangnya; pasangan mengulang apa yang didengar sebelum menanggapi.",
+                reflections: [
+                    "Apakah saya melihat pasangan saya sebagai pribadi utuh atau proyek yang harus diubah?",
+                    "Reaksi emosional mana dari masa lalu saya yang memperkeruh perdebatan kami?",
+                    "Bagaimana kami merayakan keunikan perbedaan kami dalam terang iman?"
+                ]
+            },
+            {
+                id: 5,
+                section: 2,
+                sectionTitle: "Bagian II — Kehidupan Bersama & Keintiman",
+                title: "BAB 5 — Membangun Komunikasi dan Visi Bersama",
+                targetPage: 12,
+                defaultAuthor: "",
+                focus: "Menunjukkan komunikasi sebagai kebiasaan merawat relasi dan membangun arah hidup bersama, bukan hanya teknik menyelesaikan pertengkaran.",
+                questions: [
+                    "Apa yang membuat pasangan dalam kisah ini sulit berbicara secara terbuka?",
+                    "Harapan, kebutuhan, batas, dan prioritas apa yang belum terucapkan?",
+                    "Apa perbedaan antara mendengarkan untuk memahami dan mendengarkan untuk membalas?",
+                    "Bagaimana pasangan dapat membicarakan topik sulit tanpa merendahkan atau mengancam?",
+                    "Bagaimana weekly check-in dapat menjadi ruang untuk mendengarkan, berterima kasih, dan menyepakati langkah?",
+                    "Apa yang perlu dilakukan ketika percakapan berulang kali buntu?"
+                ],
+                caseGuidance: "Gunakan kisah pasangan yang hidup serumah tetapi jarang sungguh-sungguh berbicara tentang hal yang penting.",
+                practicalStep: "Berikan format weekly check-in: apa yang saya syukuri, apa yang terasa berat, apa yang perlu saya sampaikan, dan satu kesepakatan minggu ini.",
+                reflections: [
+                    "Apakah saya mendengarkan untuk memahami atau hanya untuk membela diri?",
+                    "Hal penting apa yang selama ini saya pendam dan perlu disuarakan secara jujur?",
+                    "Sudahkah kami menjadwalkan ruang komunikasi rutin (weekly check-in)?"
+                ]
+            },
+            {
+                id: 6,
+                section: 2,
+                sectionTitle: "Bagian II — Kehidupan Bersama & Keintiman",
+                title: "BAB 6 — Cinta yang Mempersatukan",
+                targetPage: 12,
+                defaultAuthor: "",
+                focus: "Mengajak pembaca memahami cinta sebagai sikap dan kehendak untuk mengupayakan kebaikan pasangan, bukan hanya perasaan yang datang dan pergi.",
+                questions: [
+                    "Bagaimana cinta pasangan berubah sejak masa awal relasi hingga kehidupan sehari-hari?",
+                    "Apa yang terjadi ketika perasaan romantis menurun atau kebutuhan tidak terpenuhi?",
+                    "Apa makna agape, dan bagaimana menjelaskannya tanpa membuat cinta terdengar abstrak?",
+                    "Apa hambatan cinta dalam kisah ini: ego, kekecewaan, rutinitas, luka, tuntutan, atau kurangnya penghargaan?",
+                    "Bagaimana kehendak untuk mencintai diwujudkan dalam tindakan kecil sehari-hari?",
+                    "Bagaimana spiritualitas Ignasian membantu pasangan menemukan Tuhan dalam tindakan merawat dan mengampuni?"
+                ],
+                caseGuidance: "Kisah pasangan yang bertanya apakah cinta masih ada ketika hubungan terasa hambar, penuh tugas, atau dipenuhi kekecewaan.",
+                practicalStep: "Ajak pasangan memilih satu tindakan kasih yang spesifik dan realistis untuk dilakukan selama tujuh hari.",
+                reflections: [
+                    "Apakah saya memilih untuk mencintai pasangan saya saat perasaan romantis memudar?",
+                    "Bentuk agape nyata apa yang paling dibutuhkan pasangan saya saat ini?",
+                    "Bagaimana mengampuni luka kecil sebelum menjadi ganjalan besar?"
+                ]
+            },
+            {
+                id: 7,
+                section: 2,
+                sectionTitle: "Bagian II — Kehidupan Bersama & Keintiman",
+                title: "BAB 7 — Tubuh, Seksualitas, dan Keintiman",
+                targetPage: 16,
+                defaultAuthor: "",
+                focus: "Membahas tubuh dan seksualitas sebagai bagian integral pribadi serta bahasa cinta yang memerlukan penghormatan, komunikasi, tanggung jawab, dan persetujuan.",
+                questions: [
+                    "Apa anggapan atau kesalahpahaman tentang seksualitas yang dibawa masing-masing dari keluarga/lingkungan?",
+                    "Bagaimana pasangan memahami hubungan antara tubuh, emosi, komitmen, iman, dan keintiman?",
+                    "Apa perbedaan antara keintiman emosional, kedekatan fisik, dan hubungan seksual?",
+                    "Bagaimana pasangan membicarakan kebutuhan, keinginan, batas, persetujuan, dan perbedaan dorongan seksual secara aman?",
+                    "Bagaimana kesetiaan dan keterbukaan dibangun dalam tindakan sehari-hari?",
+                    "Bagaimana melihat tubuh dan seksualitas sebagai bahasa cinta, bukan alat tuntutan atau kontrol?"
+                ],
+                caseGuidance: "Pilih kisah yang menggambarkan kesulitan berkomunikasi tentang keintiman secara hormat, dengan identitas dan privasi terlindungi.",
+                practicalStep: "Tawarkan panduan percakapan bertahap tentang kenyamanan, batas, kebutuhan, dan harapan keintiman.",
+                reflections: [
+                    "Apakah saya memandang seksualitas sebagai anugerah kudus dan bahasa cinta utuh?",
+                    "Seberapa terbuka kami membicarakan keintiman emosional dan fisik tanpa rasa malu atau menghakimi?",
+                    "Bagaimana kami merawat kesucian martabat tubuh masing-masing?"
+                ]
+            },
+            {
+                id: 8,
+                section: 3,
+                sectionTitle: "Bagian III — Spiritualitas & Relasi Keluarga Besar",
+                title: "BAB 8 — Memasuki Perkawinan sebagai Sakramen",
+                targetPage: 12,
+                defaultAuthor: "SIGIT KURNIAWAN",
+                focus: "Menjelaskan makna perkawinan Katolik sebagai ikatan sakramental dan komitmen hidup yang dihidupi melalui kasih konkret.",
+                questions: [
+                    "Apa makna sakramen perkawinan bagi pasangan dalam kisah ini, melampaui upacara dan pesta?",
+                    "Bagaimana Yesus menjadi sumber dan teladan cara mencintai?",
+                    "Apa arti janji perkawinan dalam situasi bahagia, biasa, sulit, dan ketika pasangan mengalami perubahan?",
+                    "Bagaimana komitmen sakramental berhubungan dengan kebebasan, kesetiaan, tanggung jawab, dan pertumbuhan?",
+                    "Bagaimana pasangan menghadapi kesenjangan antara janji yang diucapkan dan kenyataan hidup sehari-hari?",
+                    "Bagaimana kasih ala Ignasian dapat membantu pasangan menanggapi konflik tanpa mengabaikan keadilan?"
+                ],
+                caseGuidance: "Gunakan kisah yang memperlihatkan bagaimana janji perkawinan diuji oleh rutinitas atau kesulitan nyata.",
+                practicalStep: "Ajak pasangan membaca kembali janji perkawinan dan memilih satu kalimat yang ingin diwujudkan secara konkret pada pekan ini.",
+                reflections: [
+                    "Bagaimana kehadiran Kristus mewujud dalam dinamika harian perkawinan kami?",
+                    "Makna janji mana yang paling menguatkan kami saat diterpa badai kehidupan?",
+                    "Bagaimana ikatan sakramen memberi daya pengampunan dalam keluarga kami?"
+                ]
+            },
+            {
+                id: 9,
+                section: 3,
+                sectionTitle: "Bagian III — Spiritualitas & Relasi Keluarga Besar",
+                title: "BAB 9 — Keluarga Asal, Keluarga Baru",
+                targetPage: 14,
+                defaultAuthor: "",
+                focus: "Membantu pasangan membangun batas yang sehat dan menata loyalitas antara keluarga baru dan keluarga asal tanpa meniadakan kasih serta penghormatan.",
+                questions: [
+                    "Bagaimana kebiasaan dan nilai keluarga asal masing-masing memengaruhi kehidupan rumah tangga?",
+                    "Apa arti 'meninggalkan dan melekat' dalam konteks membangun keluarga baru?",
+                    "Bagaimana pasangan membedakan penghormatan kepada orang tua dari menyerahkan semua keputusan rumah tangga kepada mereka?",
+                    "Di mana campur tangan keluarga besar membantu, dan kapan mulai mengganggu otonomi pasangan?",
+                    "Bagaimana menetapkan batas (boundaries) tanpa mempermalukan atau memutus relasi?",
+                    "Bagaimana discernment membantu pasangan memilih respons yang adil, penuh kasih, dan sehat?"
+                ],
+                caseGuidance: "Kisah pasangan yang menghadapi konflik akibat campur tangan orang tua atau mertua.",
+                practicalStep: "Buat peta relasi keluarga besar dan sepakati bersama batas, bentuk bantuan, serta keputusan yang menjadi tanggung jawab pasangan.",
+                reflections: [
+                    "Apakah kami sudah sungguh 'meninggalkan dan melekat' membangun otonomi keluarga baru?",
+                    "Batas sehat apa yang perlu ditegaskan kepada orang tua/mertua dengan penuh santun?",
+                    "Bagaimana kami menyikapi perbedaan tradisi keluarga asal kami?"
+                ]
+            },
+            {
+                id: 10,
+                section: 4,
+                sectionTitle: "Bagian IV — Dinamika Keluarga & Pengasuhan",
+                title: "BAB 10 — Menjadi Orang Tua dan Mendidik Anak",
+                targetPage: 16,
+                defaultAuthor: "HERI WIDODO",
+                focus: "Membantu orang tua melihat pengasuhan sebagai proses belajar bersama, menghormati anak sebagai pribadi, dan menumbuhkan iman melalui teladan.",
+                questions: [
+                    "Perubahan apa yang terjadi pada relasi pasangan setelah anak hadir?",
+                    "Bagaimana kelelahan, pembagian kerja pengasuhan, dan perubahan prioritas memengaruhi hubungan suami-istri?",
+                    "Apa pola asuh yang dibawa dari keluarga asal, dan mana yang ingin diteruskan atau diubah?",
+                    "Bagaimana orang tua membangun disiplin tanpa mempermalukan, mengancam, atau merendahkan anak?",
+                    "Bagaimana anak diperlakukan sebagai pribadi yang memiliki suara, kebutuhan, dan kebebasan?",
+                    "Bagaimana keluarga menanamkan iman melalui teladan, doa, percakapan, dan tindakan sehari-hari?",
+                    "Bagaimana membantu anak mengenali pengalaman batin dan menemukan Tuhan tanpa memaksakan jawaban?"
+                ],
+                caseGuidance: "Kisah orang tua yang berbeda pendekatan tentang disiplin, gawai, pendidikan, atau praktik iman anak.",
+                practicalStep: "Ajak keluarga membuat satu kebiasaan mingguan: percakapan syukur, doa singkat, atau evaluasi bersama tanpa saling menyalahkan.",
+                reflections: [
+                    "Apakah kami mendidik anak sebagai pribadi merdeka yang dikasihi Tuhan atau sekadar perpanjangan ambisi kami?",
+                    "Pola asuh negatif mana dari orang tua kami yang tidak ingin kami wariskan?",
+                    "Bagaimana kami memperkenalkan Tuhan yang penyayang dalam kehidupan anak sehari-hari?"
+                ]
+            },
+            {
+                id: 11,
+                section: 4,
+                sectionTitle: "Bagian IV — Dinamika Keluarga & Pengasuhan",
+                title: "BAB 11 — Uang, Pekerjaan, dan Pilihan Gaya Hidup",
+                targetPage: 14,
+                defaultAuthor: "",
+                focus: "Mengajak pasangan membaca keputusan ekonomi sebagai persoalan nilai, kepercayaan, tanggung jawab, dan misi keluarga.",
+                questions: [
+                    "Apa makna uang bagi masing-masing pasangan: keamanan, kebebasan, status, kasih, atau tanggung jawab?",
+                    "Apa yang membuat pasangan terbuka atau tertutup tentang pendapatan, utang, tabungan, dan pengeluaran?",
+                    "Bagaimana mereka akan mengatur rekening bersama/terpisah, anggaran, dan tanggung jawab finansial?",
+                    "Bagaimana keputusan pekerjaan dan karier memengaruhi waktu bersama, pengasuhan, dan pelayanan?",
+                    "Apa prioritas material yang sungguh mendukung kehidupan keluarga, dan apa yang didorong gengsi/perbandingan sosial?",
+                    "Kesepakatan finansial apa yang penting dibicarakan sebelum/setelah menikah?"
+                ],
+                caseGuidance: "Kisah konflik uang yang ternyata berakar pada perbedaan rasa aman, nilai, transparansi, atau harapan.",
+                practicalStep: "Buat percakapan anggaran bulanan: pemasukan, kewajiban, tabungan, bantuan keluarga, kebutuhan pribadi, dan satu tujuan bersama.",
+                reflections: [
+                    "Apakah pengelolaan uang kami didasari kebebasan batin atau rasa cemas berlebihan?",
+                    "Gaya hidup seperti apa yang sungguh mencerminkan nilai kekeluargaan Ignasian yang bersahaja?",
+                    "Apakah ada keterbukaan 100% mengenai kondisi finansial antara kami?"
+                ]
+            },
+            {
+                id: 12,
+                section: 4,
+                sectionTitle: "Bagian IV — Dinamika Keluarga & Pengasuhan",
+                title: "BAB 12 — Krisis-Krisis dalam Kehidupan Keluarga",
+                targetPage: 14,
+                defaultAuthor: "",
+                focus: "Membantu keluarga membaca krisis dengan jernih dan mencari respons yang penuh kasih, bertanggung jawab, serta realistis.",
+                questions: [
+                    "Krisis apa yang dihadapi keluarga, dan fakta apa yang perlu dipisahkan dari asumsi atau tuduhan?",
+                    "Bagaimana krisis berkembang dari persoalan kecil, rutinitas, komunikasi, pengasuhan, atau keuangan?",
+                    "Apa yang dirasakan masing-masing pihak (ketakutan, kehilangan, kemarahan, malu, dan harapan)?",
+                    "Bagaimana membedakan desolation yang perlu dibaca cermat dari situasi nyata yang tidak aman?",
+                    "Bagaimana discernment membantu menghindari keputusan impulsif tanpa menunda tindakan yang diperlukan?",
+                    "Kapan pasangan perlu mencari pendamping pastoral, konselor, atau tenaga profesional?"
+                ],
+                caseGuidance: "Pilih kasus krisis dengan beberapa lapisan penyebab, bukan cerita yang terlalu cepat memberi satu pihak peran sebagai pelaku atau penyelamat.",
+                practicalStep: "Gunakan peta krisis: fakta, dampak, kebutuhan, risiko, sumber bantuan, pilihan tindakan, dan waktu evaluasi.",
+                reflections: [
+                    "Saat krisis melanda, fakta mana yang riil dan mana yang sekadar asumsi/emosi impulsif?",
+                    "Apakah ada bahaya keselamatan yang mengharuskan kami segera mencari bantuan profesional?",
+                    "Bagaimana menjaga pengharapan di tengah malam gelap (desolation) keluarga?"
+                ]
+            },
+            {
+                id: 13,
+                section: 5,
+                sectionTitle: "Bagian V — Misi & Jalan Hidup Ignasian",
+                title: "BAB 13 — Keluarga sebagai Misi",
+                targetPage: 12,
+                defaultAuthor: "",
+                focus: "Mengajak keluarga melihat kehidupan rumah tangga bukan hanya urusan internal, tetapi ruang menemukan Tuhan, mencintai, melayani, dan berkontribusi bagi masyarakat.",
+                questions: [
+                    "Bagaimana keluarga dalam kisah ini mulai menyadari bahwa hidup mereka memiliki misi bersama?",
+                    "Apa hubungan antara pengalaman menemukan Tuhan di rumah dan kehadiran keluarga di masyarakat?",
+                    "Bagaimana keluarga belajar mencintai melalui pekerjaan sehari-hari, pengasuhan, dan perhatian?",
+                    "Bagaimana keluarga menentukan bentuk pelayanan yang sesuai dengan kemampuan dan tahap hidup?",
+                    "Apa arti merawat ciptaan (ekologi) dalam keputusan konsumsi, makanan, energi, dan gaya hidup?",
+                    "Bagaimana keluarga menjadi saksi iman melalui tindakan, bukan hanya kata-kata?"
+                ],
+                caseGuidance: "Kisah keluarga yang menemukan makna melalui pelayanan sederhana, solidaritas, atau perubahan gaya hidup.",
+                practicalStep: "Pilih satu tindakan misi keluarga dalam sepekan—menolong tetangga, mengurangi sampah, atau mengunjungi orang yang kesepian.",
+                reflections: [
+                    "Panggilan sosial/pelayanan apa yang Tuhan titipkan untuk keluarga kami?",
+                    "Bagaimana rumah kami menjadi Oase tempat orang lain merasakan kehangatan kasih Tuhan?",
+                    "Langkah konkrit apa yang kami ambil untuk merawat bumi (ciptaan Tuhan) di rumah?"
+                ]
+            },
+            {
+                id: 14,
+                section: 5,
+                sectionTitle: "Bagian V — Misi & Jalan Hidup Ignasian",
+                title: "BAB 14 — Spiritualitas Ignasian dalam Kehidupan Keluarga",
+                targetPage: 18,
+                defaultAuthor: "",
+                focus: "Menerjemahkan unsur spiritualitas Ignasian ke dalam kebiasaan rumah tangga yang realistis, tidak kaku, dan dapat dijalani dalam situasi beragam.",
+                questions: [
+                    "Apa arti menghidupi spiritualitas Ignasian sebagai orang awam dan sebagai keluarga?",
+                    "Bagaimana pengalaman keluarga sehari-hari dapat menjadi tempat menemukan dan menanggapi kehadiran Tuhan?",
+                    "Praktik doa seperti apa yang sesuai dengan tahap hidup, waktu, dan kebutuhan keluarga?",
+                    "Bagaimana pasangan menghadapi situasi ketika salah satu ingin berdoa bersama sementara yang lain enggan?",
+                    "Bagaimana examen pribadi atau keluarga dilakukan secara sederhana tanpa saling menghakimi?",
+                    "Bagaimana discernment keluarga digunakan dalam keputusan rumah, pekerjaan, sekolah anak, dan pelayanan?"
+                ],
+                caseGuidance: "Kisah keluarga yang ingin berdoa bersama tetapi kesulitan menemukan waktu, cara, atau kesepakatan.",
+                practicalStep: "Tawarkan format Examen Keluarga singkat: hal yang disyukuri, apa yang menguras/menghidupkan, di mana kasih hadir, dan langkah esok hari.",
+                reflections: [
+                    "Bagaimana kami mempraktikkan Examen harian secara sederhana di tengah kesibukan rumah tangga?",
+                    "Apakah kebiasaan doa kami membuat kami semakin peka dan saling mengasihi?",
+                    "Bagaimana kami menghormati irama dan cara berdoa pasangan yang berbeda?"
+                ]
+            },
+            {
+                id: 15,
+                section: 5,
+                sectionTitle: "Bagian V — Misi & Jalan Hidup Ignasian",
+                title: "BAB 15 — Keluarga yang Terus Melakukan Discernment",
+                targetPage: 12,
+                defaultAuthor: "",
+                focus: "Menegaskan bahwa discernment bukan kegiatan sesekali, melainkan cara keluarga membaca kehidupan dan terus memilih yang lebih baik.",
+                questions: [
+                    "Mengapa keluarga tidak pernah selesai dibentuk dan tidak dapat mengandalkan formula yang kaku?",
+                    "Perubahan apa dalam tahap hidup keluarga yang menuntut peninjauan kembali keputusan dan kebiasaan?",
+                    "Bagaimana keluarga mengenali gerakan batin yang berulang (menghidupkan vs menyempit)?",
+                    "Bagaimana menimbang pilihan ketika semua alternatif memiliki biaya dan konsekuensi?",
+                    "Apa arti memilih yang lebih baik (magis) dalam konteks keluarga tanpa menjadi perfeksionis?",
+                    "Bagaimana keluarga belajar mengakui kesalahan, memperbaiki arah, dan memulai kembali?"
+                ],
+                caseGuidance: "Kisah keluarga yang harus meninjau ulang pilihan lama karena perubahan pekerjaan, kebutuhan anak, atau kesehatan relasi.",
+                practicalStep: "Gunakan siklus discernment keluarga: berhenti, mendengarkan, mengumpulkan fakta, berdoa, berbicara, memilih, bertindak, dan mengevaluasi.",
+                reflections: [
+                    "Keputusan lama mana yang perlu kami tinjau ulang bersama Tuhan saat ini?",
+                    "Apakah budaya discernment sudah menjadi bagian rutin dalam keluarga kami?",
+                    "Bagaimana kami merawat kebebasan batin agar tidak terjebak dalam norma kaku?"
+                ]
+            },
+            {
+                id: 16,
+                section: 5,
+                sectionTitle: "Bagian V — Misi & Jalan Hidup Ignasian",
+                title: "BAB 16 — Kisah-Kisah Keluarga Ignasian",
+                targetPage: 16,
+                defaultAuthor: "",
+                focus: "Menghadirkan cerita konkret yang memperlihatkan bagaimana keluarga membaca pengalaman, menemukan gerak batin, melakukan discernment, dan mengambil langkah nyata.",
+                questions: [
+                    "Kisah keluarga apa yang paling kuat memperlihatkan pergulatan nyata, bukan keluarga yang tampak sempurna?",
+                    "Apa yang dialami setiap anggota keluarga: perasaan, kebutuhan, ketakutan, harapan, dan gerak batin?",
+                    "Di mana kemungkinan kehadiran Tuhan terlihat, dan bagian mana yang tetap menjadi misteri?",
+                    "Unsur Ignasian apa yang paling membantu membaca kisah ini, dan mengapa unsur itu relevan?",
+                    "Langkah konkret apa yang diambil, apa hasilnya, dan apa yang belum selesai?",
+                    "Apa yang dapat dipelajari pembaca tanpa menganggap kisah itu sebagai resep mutlak?"
+                ],
+                caseGuidance: "Pilih beberapa kisah yang beragam: sebelum menikah, keluarga muda, konflik keluarga besar, keputusan finansial, pengasuhan, dan krisis.",
+                practicalStep: "Format tetap: KISAH → APA YANG TERJADI? → MENGAPA? → APA DIALAMI? → DI MANA TUHAN HADIR? → KACAMATA IGNASIAN → DISCERNMENT → LANGKAH KONKRET.",
+                reflections: [
+                    "Kisah mana yang paling menyentuh realitas pergulatan keluarga saya?",
+                    "Rahmat apa yang saya petik dari keberanian keluarga-keluarga tersebut dalam ber-discernment?",
+                    "Komitmen apa yang ingin saya pegang setelah membaca refleksi kisah-kisah ini?"
+                ]
+            },
+            {
+                id: 17,
+                section: 5,
+                sectionTitle: "Bagian V — Misi & Jalan Hidup Ignasian",
+                title: "EPILOG — Menemukan Tuhan dalam Perjalanan Keluarga",
+                targetPage: 8,
+                defaultAuthor: "",
+                focus: "Epilog disusun seperti retret keluarga singkat, bukan kesimpulan akademis. Ajak pembaca mensyukuri pertumbuhan dan menatap langkah selanjutnya bersama Tuhan.",
+                questions: [
+                    "Ketika menengok perjalanan keluarga, pengalaman apa yang paling saya syukuri?",
+                    "Pengalaman sulit apa yang masih perlu saya baca dengan lebih jujur dan penuh belas kasih?",
+                    "Kapan saya mengenali consolation, harapan, kebebasan, atau dorongan untuk mengasihi?",
+                    "Keterikatan atau kebiasaan apa yang perlu saya lepaskan agar keluarga lebih bebas bertumbuh?",
+                    "Apa satu pilihan yang lebih mengarah kepada kasih dan kehidupan yang ingin kami ambil bersama?"
+                ],
+                caseGuidance: "Alur Retret Keluarga: Berhenti Sejenak → Mengingat → Membaca Gerak Batin → Bersyukur & Memohon → Memilih → Mengutus Diri.",
+                practicalStep: "Jalani satu langkah retret keluarga dan tentukan tanggal evaluasi berkala.",
+                reflections: [
+                    "Rahmat terbesar apa yang Tuhan berikan selama perjalanan refleksi buku ini?",
+                    "Bagaimana kami akan meneruskan semangat discernment ini dalam keseharian kami?",
+                    "Doa syukur apa yang ingin kami persembahkan bagi keluarga kami?"
+                ]
+            }
+        ];
+
+        // State Storage
+        window.chapterAuthors = {};
+        window.chapterNotes = {};
+        let activeChapterId = null;
+
+        // Muat cadangan lokal saat aplikasi dimulai
+        function loadStoredData() {
+            const savedAuthors = localStorage.getItem('ignasian_authors_data');
+            const savedNotes = localStorage.getItem('ignasian_notes_data');
+
+            if (savedAuthors) {
+                window.chapterAuthors = JSON.parse(savedAuthors);
+            } else {
+                chaptersData.forEach(c => {
+                    window.chapterAuthors[c.id] = c.defaultAuthor || "";
+                });
+            }
+
+            if (savedNotes) {
+                window.chapterNotes = JSON.parse(savedNotes);
+            }
+        }
+        loadStoredData();
+
+        // Initialize App
+        document.addEventListener('DOMContentLoaded', () => {
+            renderChapters();
+            updateStats();
+            setupEventListeners();
+            lucide.createIcons();
+        });
+
+        // Update Stats in Banner
+        window.updateStats = function() {
+            let count = 0;
+            chaptersData.forEach(c => {
+                if (window.chapterAuthors[c.id] && window.chapterAuthors[c.id].trim() !== '') {
+                    count++;
+                }
+            });
+            const statsEl = document.getElementById('assignedAuthorsCount');
+            if (statsEl) {
+                statsEl.innerText = `${count} / ${chaptersData.length} Ditentukan`;
+            }
+        };
+
+        // Show Toast Notification
+        function showToast(message) {
+            const toast = document.getElementById('toastNotification');
+            document.getElementById('toastMessage').innerText = message;
+            toast.classList.remove('hidden');
+            setTimeout(() => {
+                toast.classList.add('hidden');
+            }, 3000);
+        }
+
+        // Render Chapters List Cards
+        window.renderChapters = function() {
+            const container = document.getElementById('chaptersContainer');
+            const filterSection = document.getElementById('filterSection').value;
+            const searchInput = document.getElementById('searchInput').value.toLowerCase();
+
+            container.innerHTML = '';
+
+            const filtered = chaptersData.filter(ch => {
+                const matchSection = filterSection === 'ALL' || ch.section.toString() === filterSection;
+                const authorName = (window.chapterAuthors[ch.id] || '').toLowerCase();
+                const matchSearch = ch.title.toLowerCase().includes(searchInput) ||
+                                    ch.focus.toLowerCase().includes(searchInput) ||
+                                    authorName.includes(searchInput);
+                return matchSection && matchSearch;
+            });
+
+            if (filtered.length === 0) {
+                container.innerHTML = `
+                    <div class="col-span-full bg-white p-8 rounded-2xl border border-slate-200 text-center text-slate-500">
+                        <i data-lucide="search-x" class="w-10 h-10 mx-auto text-slate-400 mb-2"></i>
+                        <p class="font-medium">Tidak ada bab yang sesuai dengan pencarian atau filter Anda.</p>
+                    </div>
+                `;
+                lucide.createIcons();
+                return;
+            }
+
+            filtered.forEach(ch => {
+                const author = window.chapterAuthors[ch.id] || '';
+                const hasNote = window.chapterNotes[ch.id] && window.chapterNotes[ch.id].trim().length > 0;
+                const labelBab = ch.id === 17 ? 'Epilog' : `Bab ${ch.id}`;
+
+                const card = document.createElement('div');
+                card.className = "bg-white rounded-2xl shadow-sm hover:shadow-md transition border border-slate-200 flex flex-col justify-between overflow-hidden group";
+                
+                card.innerHTML = `
+                    <div>
+                        <div class="bg-slate-50 px-4 py-3 border-b border-slate-100 flex justify-between items-center">
+                            <span class="text-xs font-semibold px-2.5 py-1 bg-emerald-100 text-emerald-900 rounded-lg">
+                                Target: ±${ch.targetPage} hlm
+                            </span>
+                            <span class="text-[11px] font-medium text-slate-500 truncate max-w-[150px]">
+                                ${ch.sectionTitle.split('—')[0]}
+                            </span>
+                        </div>
+
+                        <div class="p-5">
+                            <h3 class="font-bold text-slate-900 font-serif-custom text-base leading-snug group-hover:text-emerald-800 transition">
+                                ${ch.title}
+                            </h3>
+                            <p class="text-xs text-slate-600 mt-2 line-clamp-3 leading-relaxed">
+                                ${ch.focus}
+                            </p>
+                        </div>
+                    </div>
+
+                    <div class="p-4 bg-slate-50/50 border-t border-slate-100 space-y-3">
+                        <div>
+                            <label class="block text-[11px] font-bold uppercase text-slate-500 tracking-wider mb-1 flex items-center justify-between">
+                                <span><i data-lucide="user-edit" class="w-3 h-3 inline mr-1"></i>Penulis ${labelBab}:</span>
+                                <span id="authorStatus_${ch.id}" class="${author ? 'text-emerald-600' : 'text-amber-600'} text-[10px]">
+                                    ${author ? '<i data-lucide="check-circle-2" class="w-3 h-3 inline"></i> Terisi' : 'Belum diisi'}
+                                </span>
+                            </label>
+                            <div class="flex gap-1.5">
+                                <input type="text" 
+                                    id="authorInput_${ch.id}" 
+                                    value="${author.replace(/"/g, '&quot;')}" 
+                                    oninput="handleAuthorTyping(${ch.id})"
+                                    onkeydown="if(event.key==='Enter'){ event.preventDefault(); saveAuthorDirectly(${ch.id}); this.blur(); }"
+                                    onblur="saveAuthorDirectly(${ch.id}, true)"
+                                    placeholder="Ketik Nama Penulis..." 
+                                    class="w-full px-3 py-1.5 border border-slate-300 rounded-xl text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-emerald-600 bg-white">
+                                <button type="button" onclick="saveAuthorDirectly(${ch.id})" class="px-3 py-1.5 bg-emerald-800 hover:bg-emerald-700 active:scale-95 text-white rounded-xl text-xs font-medium transition flex items-center gap-1 shrink-0 shadow-xs" title="Simpan Nama Penulis">
+                                    <i data-lucide="save" class="w-3.5 h-3.5"></i>
+                                    <span class="hidden sm:inline text-[11px]">Simpan</span>
+                                </button>
+                            </div>
+                        </div>
+
+                        <button type="button" onclick="openKisiKisiModal(${ch.id})" class="w-full py-2.5 px-3 bg-amber-500 hover:bg-amber-400 text-emerald-950 rounded-xl text-xs font-bold transition flex items-center justify-center gap-2 shadow-xs">
+                            <i data-lucide="compass" class="w-4 h-4"></i>
+                            <span>Masuk Kisi-Kisi & Draf ${hasNote ? '(Ada Catatan)' : ''}</span>
+                        </button>
+                    </div>
+                `;
+                container.appendChild(card);
+            });
+
+            lucide.createIcons();
+        };
+
+        // Sinkronisasi nilai input & status tanpa menghilangkan fokus kursor
+        window.syncAuthorInputsUI = function() {
+            chaptersData.forEach(ch => {
+                const input = document.getElementById(`authorInput_${ch.id}`);
+                const statusEl = document.getElementById(`authorStatus_${ch.id}`);
+                const author = window.chapterAuthors[ch.id] || '';
+                
+                if (input && document.activeElement !== input) {
+                    input.value = author;
+                }
+                if (statusEl) {
+                    statusEl.className = `${author ? 'text-emerald-600' : 'text-amber-600'} text-[10px]`;
+                    statusEl.innerHTML = author 
+                        ? '<i data-lucide="check-circle-2" class="w-3 h-3 inline"></i> Terisi' 
+                        : 'Belum diisi';
+                }
+            });
+            lucide.createIcons();
+        };
+
+        // Auto-save saat mengetik dengan jeda 600ms
+        const typingTimers = {};
+        window.handleAuthorTyping = function(id) {
+            const input = document.getElementById(`authorInput_${id}`);
+            const statusEl = document.getElementById(`authorStatus_${id}`);
+            if (!input) return;
+
+            window.chapterAuthors[id] = input.value.trim();
+            localStorage.setItem('ignasian_authors_data', JSON.stringify(window.chapterAuthors));
+            window.updateStats();
+
+            if (statusEl) {
+                statusEl.className = "text-sky-600 text-[10px] italic";
+                statusEl.innerText = "Menyimpan...";
+            }
+
+            clearTimeout(typingTimers[id]);
+            typingTimers[id] = setTimeout(() => {
+                saveAuthorDirectly(id, true);
+            }, 600);
+        };
+
+        // Direct Save Author from Input Card (Saves to localStorage & Supabase)
+        window.saveAuthorDirectly = async function(id, silent = false) {
+            clearTimeout(typingTimers[id]);
+            const input = document.getElementById(`authorInput_${id}`);
+            if (input) {
+                const val = input.value.trim();
+                window.chapterAuthors[id] = val;
+
+                if (typeof window.saveChapterToCloud === 'function') {
+                    await window.saveChapterToCloud(id);
+                }
+
+                window.syncAuthorInputsUI();
+
+                if (!silent) {
+                    const label = id === 17 ? 'Epilog' : `Bab ${id}`;
+                    showToast(val ? `Penulis ${label} (${val}) berhasil disimpan!` : `Nama penulis ${label} dikosongkan & disimpan!`);
+                }
+            }
+        };
+
+        // Open Modal Kisi-Kisi
+        window.openKisiKisiModal = function(id) {
+            activeChapterId = id;
+            const ch = chaptersData.find(c => c.id === id);
+            if (!ch) return;
+
+            document.getElementById('modalChapterBadge').innerText = id === 17 ? 'EPILOG' : `BAB ${ch.id}`;
+            document.getElementById('modalChapterTarget').innerText = `Target: ${ch.targetPage} Halaman (A5)`;
+            document.getElementById('modalChapterTitle').innerText = ch.title;
+            document.getElementById('modalChapterFocus').innerText = ch.focus;
+
+            const qList = document.getElementById('modalQuestionsList');
+            qList.innerHTML = ch.questions.map(q => `<li class="leading-relaxed mb-1">${q}</li>`).join('');
+
+            document.getElementById('modalCaseGuidance').innerText = ch.caseGuidance;
+            document.getElementById('modalPracticalStep').innerText = ch.practicalStep;
+
+            const rList = document.getElementById('modalReflectionList');
+            rList.innerHTML = ch.reflections.map(r => `<li class="leading-relaxed mb-1">${r}</li>`).join('');
+
+            const notesArea = document.getElementById('chapterNotesArea');
+            notesArea.value = window.chapterNotes[id] || '';
+
+            switchTab('kisi');
+            document.getElementById('modalKisiKisi').classList.remove('hidden');
+            lucide.createIcons();
+        };
+
+        // Tab Switching logic inside Kisi-kisi Modal
+        window.switchTab = function(tab) {
+            const btnKisi = document.getElementById('tabBtnKisiKisi');
+            const btnNotes = document.getElementById('tabBtnNotes');
+            const contentKisi = document.getElementById('tabContentKisiKisi');
+            const contentNotes = document.getElementById('tabContentNotes');
+
+            if (tab === 'kisi') {
+                btnKisi.className = "py-2.5 px-4 font-semibold text-sm border-b-2 border-emerald-600 text-emerald-800 flex items-center gap-2";
+                btnNotes.className = "py-2.5 px-4 font-semibold text-sm border-b-2 border-transparent text-slate-500 hover:text-slate-700 flex items-center gap-2";
+                contentKisi.classList.remove('hidden');
+                contentNotes.classList.add('hidden');
+            } else {
+                btnNotes.className = "py-2.5 px-4 font-semibold text-sm border-b-2 border-emerald-600 text-emerald-800 flex items-center gap-2";
+                btnKisi.className = "py-2.5 px-4 font-semibold text-sm border-b-2 border-transparent text-slate-500 hover:text-slate-700 flex items-center gap-2";
+                contentNotes.classList.remove('hidden');
+                contentKisi.classList.add('hidden');
+            }
+        };
+
+        // Setup DOM Event Listeners
+        function setupEventListeners() {
+            // Search & Filter
+            document.getElementById('searchInput').addEventListener('input', renderChapters);
+            document.getElementById('filterSection').addEventListener('change', renderChapters);
+
+            // Save Chapter Notes
+            document.getElementById('btnSaveChapterNotes').addEventListener('click', async () => {
+                if (activeChapterId === null) return;
+                const notesValue = document.getElementById('chapterNotesArea').value;
+                window.chapterNotes[activeChapterId] = notesValue;
+
+                if (typeof window.saveChapterToCloud === 'function') {
+                    await window.saveChapterToCloud(activeChapterId);
+                }
+
+                showToast('Catatan & draf berhasil disimpan!');
+                renderChapters();
+            });
+
+            // Close Kisi-kisi Modal
+            document.getElementById('btnCloseKisiKisi').addEventListener('click', () => {
+                document.getElementById('modalKisiKisi').classList.add('hidden');
+            });
+            document.getElementById('btnCloseKisiKisiBottom').addEventListener('click', () => {
+                document.getElementById('modalKisiKisi').classList.add('hidden');
+            });
+
+            // Overview TOR Modal
+            document.getElementById('btnOverviewTOR').addEventListener('click', () => {
+                document.getElementById('modalOverviewTOR').classList.remove('hidden');
+                lucide.createIcons();
+            });
+            document.getElementById('btnCloseOverviewTOR').addEventListener('click', () => {
+                document.getElementById('modalOverviewTOR').classList.add('hidden');
+            });
+            document.getElementById('btnCloseOverviewTORBottom').addEventListener('click', () => {
+                document.getElementById('modalOverviewTOR').classList.add('hidden');
+            });
+
+            // Export JSON Data
+            document.getElementById('btnExportJSON').addEventListener('click', () => {
+                const exportPayload = {
+                    bookTitle: "Mempersiapkan Pasangan, Membentuk Keluarga Ignasian",
+                    exportedAt: new Date().toISOString(),
+                    chapters: chaptersData.map(ch => ({
+                        id: ch.id,
+                        title: ch.title,
+                        targetPage: ch.targetPage,
+                        author: window.chapterAuthors[ch.id] || "",
+                        notes: window.chapterNotes[ch.id] || ""
+                    }))
+                };
+
+                const blob = new Blob([JSON.stringify(exportPayload, null, 2)], { type: 'application/json' });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `Progres_Buku_Keluarga_Ignasian_${new Date().toISOString().slice(0, 10)}.json`;
+                document.body.appendChild(a);
+                a.click();
+                document.body.removeChild(a);
+                URL.revokeObjectURL(url);
+                showToast('Data progres penulisan berhasil diekspor!');
+            });
+        }
+
+        // Smooth scroll inside TOR Modal
+        window.scrollToTORSection = function(sectionId) {
+            const container = document.getElementById('torScrollContainer');
+            const target = document.getElementById(sectionId);
+            if (container && target) {
+                container.scrollTo({
+                    top: target.offsetTop - container.offsetTop - 16,
+                    behavior: 'smooth'
+                });
+            }
+        };
+    </script>
+</body>
+</html>
